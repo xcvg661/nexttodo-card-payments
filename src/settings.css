@@ -1,0 +1,27 @@
+body {
+  margin: 0;
+  color: var(--nt-text);
+  font-family: var(--nt-font);
+}
+
+#settings {
+  padding: var(--nt-space);
+}
+
+.group {
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--nt-group);
+}
+
+.time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.web {
+  margin: var(--nt-space) 2px 0;
+  color: var(--nt-text-variant);
+  font-size: 13px;
+}

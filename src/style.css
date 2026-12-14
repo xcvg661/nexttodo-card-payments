@@ -1,0 +1,155 @@
+body {
+  margin: 0;
+  background: var(--nt-surface);
+  color: var(--nt-text);
+  font-family: var(--nt-font);
+}
+
+#app {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--nt-space);
+}
+
+.wallet {
+  display: grid;
+  gap: 10px;
+}
+
+.card {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--nt-group);
+}
+
+.card.paid { opacity: .62; }
+
+.top,
+.actions,
+.text {
+  display: flex;
+}
+
+.top {
+  align-items: center;
+  gap: 12px;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--nt-primary);
+  color: var(--nt-on-primary);
+  font-weight: 650;
+}
+
+h2,
+.when,
+.meta {
+  margin: 0;
+}
+
+h2 {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.when {
+  flex: none;
+  color: var(--nt-primary);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.paid .when { color: var(--nt-text-variant); }
+
+.meta {
+  overflow: hidden;
+  color: var(--nt-text-variant);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track {
+  height: 6px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--nt-surface);
+}
+
+.track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--nt-primary);
+}
+
+.actions {
+  gap: 4px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.sheet {
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.field span {
+  color: var(--nt-text-variant);
+  font-size: 13px;
+}
+
+.field input,
+.field nt-select {
+  width: 100%;
+  min-height: 44px;
+}
+
+.bar {
+  display: flex;
+  gap: 8px;
+  margin-top: var(--nt-space);
+}
+
+.sort,
+.add {
+  display: flex;
+  justify-content: center;
+  min-height: 48px;
+  border-radius: 16px;
+}
+
+.sort { flex: none; }
+
+.add {
+  flex: 1;
+  width: 100%;
+}
+
+.hint {
+  margin: 0 2px 10px;
+  color: var(--nt-text-variant);
+  font-size: 13px;
+}
