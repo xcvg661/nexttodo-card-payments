@@ -1,9 +1,9 @@
 import "./settings.css";
-import { LIMITS, load, say, schedule, type Settings, settingsOf, state } from "./cards";
+import { LIMITS, load, say, saveSettings, type Settings, settingsOf, state } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#settings")!;
 
-function stepper(key: keyof Settings) {
+function stepper(key: "hour" | "minute" | "ahead") {
   const { min, max } = LIMITS[key];
   const control = document.createElement("nt-stepper") as HTMLElement & { value: string };
   control.value = String(state.settings[key]);
@@ -18,9 +18,7 @@ function stepper(key: keyof Settings) {
 
 async function save(next: Settings) {
   state.settings = settingsOf(next);
-  await nt.storage.set("settings", state.settings);
-  await load();
-  await schedule(state.cards);
+  await saveSettings();
 }
 
 function draw() {

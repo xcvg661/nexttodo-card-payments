@@ -3,9 +3,12 @@ import type { Json } from "@nexttodo/plugin";
 /** One credit card. `id` is fixed when it is added, so a reminder is written once under that id.
  * `paid` is the payment date already settled, `YYYY-MM-DD`; the next one starts on its own. */
 /** `order` is the place chosen by hand. A paid card keeps it, and returns there once the next payment is open. */
-export type Card = { id: string; name: string; statement: number; payment: number; note: string; paid?: string; order?: number };
+/** `due` says whether the payment day is in the statement's own month or the month after it. */
+export type Card = { id: string; name: string; statement: number; payment: number; note: string; paid?: string; order?: number; due?: "same" | "next" };
 
-export type Settings = { hour: number; minute: number; ahead: number };
+/** `manual` keeps the chosen order. `due` follows the days left, forwards or backwards. */
+export type SortMode = "manual" | "due";
+export type Settings = { hour: number; minute: number; ahead: number; sort: SortMode; reverse: boolean };
 
 export const LIMITS = { hour: { min: 0, max: 23, default: 9 }, minute: { min: 0, max: 59, default: 0 }, ahead: { min: 0, max: 15, default: 1 } };
 
@@ -55,6 +58,14 @@ const TEXT = {
     up: "上移",
     down: "下移",
     sortHint: "未还款的可以调整顺序，已还完的仍排在最后",
+    sortMode: "排序方式",
+    sortManual: "手动排序",
+    sortDue: "按还款天数",
+    sortReverse: "倒序",
+    sortForward: "正序",
+    dueMonth: "还款在",
+    dueSame: "出账当月",
+    dueNext: "出账下月",
   },
   en: {
     add: "Add a card",
@@ -101,6 +112,14 @@ const TEXT = {
     up: "Up",
     down: "Down",
     sortHint: "Reorder the cards that are not paid. Paid ones stay at the end",
+    sortMode: "Order",
+    sortManual: "Manual",
+    sortDue: "Days until payment",
+    sortReverse: "Descending",
+    sortForward: "Ascending",
+    dueMonth: "Pay in",
+    dueSame: "Statement month",
+    dueNext: "Month after",
   },
 };
 
@@ -116,17 +135,19 @@ export function cardOf(value: Json | undefined): Card | undefined {
   if (!statement || !payment) return;
   const paid = typeof value.paid === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.paid) ? value.paid : undefined;
   const order = typeof value.order === "number" && Number.isInteger(value.order) ? value.order : undefined;
-  return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order };
+  const due = value.due === "same" || value.due === "next" ? value.due : undefined;
+  return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order, due };
 }
 
 export function settingsOf(value: Json | undefined): Settings {
   const given = isRecord(value) ? value : {};
-  const one = (key: keyof Settings) => {
+  const one = (key: "hour" | "minute" | "ahead") => {
     const { min, max, default: none } = LIMITS[key];
     const found = given[key];
     return typeof found === "number" && Number.isInteger(found) && found >= min && found <= max ? found : none;
   };
-  return { hour: one("hour"), minute: one("minute"), ahead: one("ahead") };
+  const sort = given.sort === "due" ? "due" : "manual";
+  return { hour: one("hour"), minute: one("minute"), ahead: one("ahead"), sort, reverse: given.reverse === true };
 }
 
 export const state = { cards: [] as Card[], settings: settingsOf(undefined) };
@@ -142,6 +163,11 @@ export async function load() {
   state.settings = settingsOf(await nt.storage.get("settings"));
 }
 
+/** Saves the reminder time and the chosen order. The page hears the change and draws again. */
+export async function saveSettings() {
+  await nt.storage.set("settings", state.settings);
+}
+
 const pad = (value: number) => String(value).padStart(2, "0");
 export const dateOf = (year: number, month: number, day: number) => `${year}-${pad(month)}-${pad(day)}`;
 export const timeOf = () => `${pad(state.settings.hour)}:${pad(state.settings.minute)}`;
@@ -151,46 +177,67 @@ export function lastDay(year: number, month: number) {
   return new Date(year, month, 0).getDate();
 }
 
-export function thisMonth(day: number, now = new Date()) {
-  const month = now.getMonth() + 1;
-  return dateOf(now.getFullYear(), month, Math.min(day, lastDay(now.getFullYear(), month)));
-}
-
-export function nextMonth(day: number, now = new Date()) {
-  const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-  return dateOf(next.getFullYear(), next.getMonth() + 1, Math.min(day, lastDay(next.getFullYear(), next.getMonth() + 1)));
-}
-
 export const today = (now = new Date()) => dateOf(now.getFullYear(), now.getMonth() + 1, now.getDate());
 
-/** The payment day still ahead, or this month's once it has passed. */
+/** A payment day after the statement day can be the same month; otherwise it is the next month. */
+export const dueMonth = (card: Card): "same" | "next" => card.due ?? (card.payment > card.statement ? "same" : "next");
+
+function monthDate(year: number, month: number, day: number) {
+  const shifted = new Date(year, month - 1, 1);
+  return dateOf(shifted.getFullYear(), shifted.getMonth() + 1, Math.min(day, lastDay(shifted.getFullYear(), shifted.getMonth() + 1)));
+}
+
+/** The payment date of the bill issued on `statement`. It is always after that day. */
+export function paymentFor(card: Card, statement: string) {
+  const [year, month] = statement.split("-").map(Number);
+  const add = dueMonth(card) === "next" ? 1 : 0;
+  let payment = monthDate(year!, month! + add, card.payment);
+  if (payment <= statement) payment = monthDate(year!, month! + add + 1, card.payment);
+  return payment;
+}
+
+/** The bill whose payment is next, and the day it was issued. */
+export function cycle(card: Card, now = new Date()) {
+  const start = today(now);
+  let found: { statement: string; payment: string } | undefined;
+  for (let delta = -3; delta <= 3; delta += 1) {
+    const base = new Date(now.getFullYear(), now.getMonth() + delta, 1);
+    const statement = monthDate(base.getFullYear(), base.getMonth() + 1, card.statement);
+    const payment = paymentFor(card, statement);
+    if (payment >= start && (!found || payment < found.payment)) found = { statement, payment };
+  }
+  const statement = monthDate(now.getFullYear(), now.getMonth() + 1, card.statement);
+  return found ?? { statement, payment: paymentFor(card, statement) };
+}
+
+/** The payment day still ahead. */
 export function paymentDate(card: Card, now = new Date()) {
-  const current = thisMonth(card.payment, now);
-  return current >= today(now) ? current : nextMonth(card.payment, now);
+  return cycle(card, now).payment;
 }
 
 /** Whether this payment was marked paid. A new month's date no longer matches, so it comes back on its own. */
 export const settled = (card: Card, now = new Date()) => card.paid === paymentDate(card, now);
-
-/** Unpaid cards follow the chosen order. Paid cards keep that order, but always sit after the unpaid ones. */
-export function arrange(cards: Card[], now = new Date()) {
-  const rank = (card: Card) => card.order ?? Number.MAX_SAFE_INTEGER;
-  return [...cards].sort((a, b) => Number(settled(a, now)) - Number(settled(b, now)) || rank(a) - rank(b) || a.name.localeCompare(b.name, nt.context.language));
-}
-
-export function statementDate(card: Card, now = new Date()) {
-  const pay = paymentDate(card, now);
-  const current = thisMonth(card.statement, now);
-  if (current <= pay) return current;
-  const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  return dateOf(previous.getFullYear(), previous.getMonth() + 1, Math.min(card.statement, lastDay(previous.getFullYear(), previous.getMonth() + 1)));
-}
 
 export function daysUntil(date: string, now = new Date()) {
   const [year, month, day] = date.split("-").map(Number);
   const target = new Date(year!, month! - 1, day).getTime();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   return Math.round((target - start) / 86_400_000);
+}
+
+/** Unpaid cards follow the chosen way to sort. Paid cards always sit after them. */
+export function arrange(cards: Card[], now = new Date()) {
+  const { sort, reverse } = state.settings;
+  const direction = reverse ? -1 : 1;
+  const place = (card: Card) => card.order ?? Number.MAX_SAFE_INTEGER;
+  const byHand = (a: Card, b: Card) => place(a) - place(b) || a.name.localeCompare(b.name, nt.context.language);
+  const byDue = (a: Card, b: Card) => direction * (daysUntil(paymentDate(a, now), now) - daysUntil(paymentDate(b, now), now)) || byHand(a, b);
+  const compare = sort === "due" ? byDue : byHand;
+  return [...cards].sort((a, b) => Number(settled(a, now)) - Number(settled(b, now)) || compare(a, b));
+}
+
+export function statementDate(card: Card, now = new Date()) {
+  return cycle(card, now).statement;
 }
 
 const at = (date: string) => new Date(`${date}T${timeOf()}:00`).getTime();

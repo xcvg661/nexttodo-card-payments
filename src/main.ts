@@ -1,5 +1,5 @@
 import "./style.css";
-import { arrange, type Card, daysUntil, load, paymentDate, say, schedule, settled, state, statementDate, thisMonth, nextMonth, today } from "./cards";
+import { arrange, type Card, daysUntil, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
@@ -11,6 +11,18 @@ function field(label: string, control: HTMLElement) {
   name.textContent = label;
   row.append(name, control);
   return row;
+}
+
+function daysOf(options: [string, string][], value: string) {
+  const select = document.createElement("nt-select") as HTMLElement & { value: string };
+  select.value = value;
+  for (const [optionValue, label] of options) {
+    const option = document.createElement("option");
+    option.value = optionValue;
+    option.textContent = label;
+    select.append(option);
+  }
+  return select;
 }
 
 function days(value: number) {
@@ -49,6 +61,7 @@ function form(card: Card | undefined, done: () => void) {
   const name = input(card?.name ?? "", t.namePlaceholder);
   const statement = days(card?.statement ?? 1);
   const payment = days(card?.payment ?? 20);
+  const due = daysOf([["same", t.dueSame], ["next", t.dueNext]], card ? dueMonth(card) : "same");
   const note = input(card?.note ?? "", t.notePlaceholder);
   const actions = document.createElement("div");
   actions.className = "actions";
@@ -67,16 +80,17 @@ function form(card: Card | undefined, done: () => void) {
         payment: Number(payment.value),
         note: note.value.trim(),
         order: card?.order ?? state.cards.reduce((last, item) => Math.max(last, item.order ?? 0), 0) + 1,
+        due: due.value === "next" ? "next" : "same",
       };
       const kept = card?.paid;
-      if (kept && (kept === thisMonth(next.payment) || kept === nextMonth(next.payment) || kept === today())) next.paid = kept;
+      if (kept && kept === paymentDate(next)) next.paid = kept;
       void save(next).then(done);
     }),
   );
   const sheet = document.createElement("form");
   sheet.className = "sheet";
   sheet.addEventListener("submit", (event) => event.preventDefault());
-  sheet.append(field(t.name, name), field(t.statement, statement), field(t.payment, payment), field(t.note, note), actions);
+  sheet.append(field(t.name, name), field(t.statement, statement), field(t.payment, payment), field(t.dueMonth, due), field(t.note, note), actions);
   return sheet;
 }
 
@@ -101,6 +115,21 @@ async function remove(card: Card) {
   await nt.storage.remove(`card:${card.id}`);
   if (nt.context.can.notify) for (const kind of ["statement", "soon", "due"]) await nt.notify.cancel(`${card.id}:${kind}`);
   await refresh();
+}
+
+async function chooseSort(at: HTMLElement) {
+  const t = say();
+  const chosen = await nt.ui.choose(
+    [
+      { value: "manual", label: t.sortManual },
+      { value: "due", label: t.sortDue },
+    ],
+    { at, value: state.settings.sort },
+  );
+  if (chosen !== "manual" && chosen !== "due" || chosen === state.settings.sort) return;
+  state.settings = { ...state.settings, sort: chosen };
+  sorting = false;
+  await saveSettings();
 }
 
 async function move(card: Card, step: -1 | 1) {
@@ -137,7 +166,7 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   when.textContent = paid ? t.settled : left === 0 ? t.today : left === 1 ? t.tomorrow : left > 1 ? t.left(left) : t.overdue(-left);
   const meta = document.createElement("p");
   meta.className = "meta";
-  meta.textContent = `${t.statement} ${t.day(card.statement)} · ${t.payment} ${t.day(card.payment)}${card.note ? ` · ${card.note}` : ""}`;
+  meta.textContent = `${t.statement} ${t.day(card.statement)} · ${t.payment} ${t.day(card.payment)} · ${dueMonth(card) === "next" ? t.dueNext : t.dueSame}${card.note ? ` · ${card.note}` : ""}`;
   const text = document.createElement("div");
   text.className = "text";
   text.append(heading, meta);
@@ -148,10 +177,11 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   track.className = "track";
   const bar = document.createElement("span");
   bar.style.width = paid || left <= 0 ? "100%" : `${Math.max(4, Math.min(100, Math.round(((span - left) / span) * 100)))}%`;
+  if (!paid && left < 0) bar.className = "late";
   track.append(bar);
   const actions = document.createElement("div");
   actions.className = "actions";
-  if (sorting && !paid) {
+  if (sorting && !paid && state.settings.sort === "manual") {
     const up = button(t.up, "text", () => void move(card, -1));
     const down = button(t.down, "text", () => void move(card, 1));
     if (!place.up) up.setAttribute("disabled", "");
@@ -194,12 +224,24 @@ function draw(editing?: string) {
   const bar = document.createElement("div");
   bar.className = "bar";
   if (cards.length > 1 && editing !== "new") {
-    const sort = button(sorting ? t.sortDone : t.sort, "text", () => {
-      sorting = !sorting;
-      draw();
-    });
-    sort.className = "sort";
-    bar.append(sort);
+    const mode = button(state.settings.sort === "due" ? t.sortDue : t.sortManual, "text", () => void chooseSort(mode));
+    mode.className = "sort";
+    bar.append(mode);
+    if (state.settings.sort === "manual") {
+      const sort = button(sorting ? t.sortDone : t.sort, "text", () => {
+        sorting = !sorting;
+        draw();
+      });
+      sort.className = "sort";
+      bar.append(sort);
+    } else {
+      const reverse = button(state.settings.reverse ? t.sortReverse : t.sortForward, "text", () => {
+        state.settings = { ...state.settings, reverse: !state.settings.reverse };
+        void saveSettings();
+      });
+      reverse.className = "sort";
+      bar.append(reverse);
+    }
   }
   const add = button(t.add, undefined, () => {
     sorting = false;
@@ -207,7 +249,7 @@ function draw(editing?: string) {
   });
   add.className = "add";
   if (editing !== "new") bar.append(add);
-  if (sorting) {
+  if (sorting && state.settings.sort === "manual") {
     const hint = document.createElement("p");
     hint.className = "hint";
     hint.textContent = t.sortHint;
@@ -222,10 +264,17 @@ function drawAtMidnight() {
   midnight = setTimeout(() => void refresh(), new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime());
 }
 
+let drawing = false;
 async function refresh() {
-  await load();
-  draw();
-  drawAtMidnight();
+  if (drawing) return;
+  drawing = true;
+  try {
+    await load();
+    draw();
+    drawAtMidnight();
+  } finally {
+    drawing = false;
+  }
 }
 
 nt.on("data", () => void refresh());
