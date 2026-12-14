@@ -2,6 +2,8 @@ Keep each credit card's statement day and payment day. Each card is a row, with 
 
 Add a card on the plugin's page, with its name, statement day, payment day and an optional reminder time. Each card is reminded once a month, then moves on to the next month after its payment day.
 
+![Card list](screenshot.jpg)
+
 The web app cannot send notifications; reminders come from the phone and desktop apps. Changing the reminder time replaces the ones already scheduled.
 
 [简体中文](README.md)
