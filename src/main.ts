@@ -67,6 +67,7 @@ function form(card: Card | undefined, done: () => void) {
   actions.className = "actions";
   actions.append(
     button(t.cancel, "text", done),
+    ...(card ? [button(t.remove, "danger", () => void remove(card))] : []),
     button(t.save, undefined, () => {
       const title = name.value.trim();
       if (!title) {
@@ -194,7 +195,6 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
         sorting = false;
         draw(card.id);
       }),
-      button(t.remove, "danger", () => void remove(card)),
     );
   }
   article.append(top, track);
