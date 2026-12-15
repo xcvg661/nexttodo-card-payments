@@ -410,6 +410,8 @@ async function syncCalendarOnce() {
   const inFolder = tasks.filter((item) => item.folder_id === home);
   const pending: PluginOp[] = [];
   const marks: [string, string][] = [];
+  const links: [string, string][] = [];
+  const unlinks: string[] = [];
   for (const card of state.cards) {
     const linked = await nt.storage.get(linkKey(card.id));
     const taskId = typeof linked === "string" ? linked : undefined;
@@ -417,10 +419,10 @@ async function syncCalendarOnce() {
     const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
     const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
     const extras = sameName.filter((item) => item !== task);
-    if (extras.length) await nt.apply(extras.map((item) => ({ op: "task.delete" as const, id: item.id })));
+    pending.push(...extras.map((item) => ({ op: "task.delete" as const, id: item.id })));
     if (!showsCalendar(card)) {
-      if (task) await nt.apply([{ op: "task.delete", id: task.id }]);
-      if (taskId) await nt.storage.remove(linkKey(card.id));
+      if (task) pending.push({ op: "task.delete", id: task.id });
+      if (taskId) unlinks.push(linkKey(card.id));
       continue;
     }
     const due = paymentDate(card);
@@ -430,12 +432,11 @@ async function syncCalendarOnce() {
     if (!task) {
       if (taskId) continue;
       const id = nt.id();
-      const create: PluginOp = { op: "task.create", id, title, folder_id: home, description: card.note, start, due: wanted };
-      await nt.apply([create]);
-      await nt.storage.set(linkKey(card.id), id);
+      pending.push({ op: "task.create", id, title, folder_id: home, description: card.note, start, due: wanted });
+      links.push([linkKey(card.id), id]);
       continue;
     }
-    if (task.id !== taskId) await nt.storage.set(linkKey(card.id), task.id);
+    if (task.id !== taskId) links.push([linkKey(card.id), task.id]);
     const paid = settled(card);
     const markedKey = `marked:${card.id}`;
     const marked = await nt.storage.get(markedKey);
@@ -463,6 +464,8 @@ async function syncCalendarOnce() {
     if (markPaid) marks.push([markedKey, due]);
   }
   if (pending.length) await nt.apply(pending);
+  for (const key of unlinks) await nt.storage.remove(key);
+  for (const [key, value] of links) await nt.storage.set(key, value);
   for (const [key, value] of marks) await nt.storage.set(key, value);
 }
 

@@ -48,7 +48,12 @@ async function patch(id: string, change: { showNext?: boolean; showCalendar?: bo
   try {
     await nt.storage.set(`card:${id}`, cardJson({ ...card, ...change }));
     await load();
-    await syncCalendar();
+    try {
+      await syncCalendar();
+    } catch (error) {
+      const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+      await nt.ui.toast(code === "too_fast" ? "改得太快了，等一分钟再试" : error instanceof Error ? error.message : say().needName);
+    }
   } catch (error) {
     await nt.ui.toast(error instanceof Error ? error.message : say().needName);
   } finally {
