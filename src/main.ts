@@ -288,6 +288,7 @@ async function refresh() {
     if (!synced) {
       synced = true;
       void syncCalendar();
+      void schedule(state.cards);
     }
     drawAtMidnight();
   } finally {
