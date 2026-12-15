@@ -1,5 +1,5 @@
 import "./style.css";
-import { arrange, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar } from "./cards";
+import { arrange, cardJson, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
@@ -102,17 +102,9 @@ function form(card: Card | undefined, done: () => void) {
   return sheet;
 }
 
-function withoutEmpty(card: Card): Card {
-  const next = { ...card };
-  if (next.showNext === undefined) delete next.showNext;
-  if (next.showCalendar === undefined) delete next.showCalendar;
-  if (next.paid === undefined) delete next.paid;
-  return next;
-}
-
 async function save(card: Card) {
   try {
-    await nt.storage.set(`card:${card.id}`, withoutEmpty(card));
+    await nt.storage.set(`card:${card.id}`, cardJson(card));
     await schedule([card]);
     synced = false;
     await refresh();

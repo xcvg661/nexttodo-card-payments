@@ -1,5 +1,5 @@
 import "./settings.css";
-import { LIMITS, load, say, saveSettings, type Settings, settingsOf, showsCalendar, showsNext, state, syncCalendar } from "./cards";
+import { cardJson, LIMITS, load, say, saveSettings, type Settings, settingsOf, showsCalendar, showsNext, state, syncCalendar } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#settings")!;
 
@@ -17,24 +17,37 @@ function stepper(key: "hour" | "minute" | "ahead" | "within") {
 }
 
 function toggle(label: string, on: boolean, change: (on: boolean) => void) {
-  const wrap = document.createElement("label");
+  const wrap = document.createElement("span");
   wrap.className = "toggle";
   const name = document.createElement("span");
   name.textContent = label;
   const input = document.createElement("nt-switch") as HTMLElement & { checked: boolean };
+  let current = on;
   input.checked = on;
-  input.addEventListener("change", () => change(input.checked));
+  input.addEventListener("change", () => {
+    current = typeof input.checked === "boolean" && input.checked !== current ? input.checked : !current;
+    change(current);
+  });
   wrap.append(name, input);
   return wrap;
 }
 
+let writing = false;
+
 async function patch(id: string, change: { showNext?: boolean; showCalendar?: boolean }) {
   const card = state.cards.find((item) => item.id === id);
-  if (!card) return;
-  const next = { ...card, ...change };
-  await nt.storage.set(`card:${id}`, next);
-  await load();
-  await syncCalendar();
+  if (!card || writing) return;
+  writing = true;
+  try {
+    await nt.storage.set(`card:${id}`, cardJson({ ...card, ...change }));
+    await load();
+    await syncCalendar();
+  } catch (error) {
+    await nt.ui.toast(error instanceof Error ? error.message : say().needName);
+  } finally {
+    writing = false;
+    draw();
+  }
 }
 
 async function save(next: Settings) {
@@ -102,6 +115,8 @@ function draw() {
   }
 }
 
-nt.on("data", () => void load().then(draw));
+nt.on("data", () => {
+  if (!writing) void load().then(draw);
+});
 nt.on("context", () => draw());
 void load().then(draw);

@@ -187,6 +187,17 @@ export function cardOf(value: Json | undefined): Card | undefined {
   return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order, due, showNext, showCalendar };
 }
 
+/** JSON for storage: omitted fields stay at their default, and `undefined` is not written. */
+export function cardJson(card: Card): Card {
+  const next: Card = { id: card.id, name: card.name, statement: card.statement, payment: card.payment, note: card.note };
+  if (card.paid) next.paid = card.paid;
+  if (typeof card.order === "number") next.order = card.order;
+  if (card.due) next.due = card.due;
+  if (card.showNext === false) next.showNext = false;
+  if (card.showCalendar === false) next.showCalendar = false;
+  return next;
+}
+
 export function settingsOf(value: unknown): Settings {
   const given = isRecord(value) ? value : {};
   const one = (key: "hour" | "minute" | "ahead" | "within") => {
