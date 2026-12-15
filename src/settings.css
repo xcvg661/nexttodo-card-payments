@@ -20,6 +20,19 @@ body {
   gap: 6px;
 }
 
+.picks {
+  margin-top: var(--nt-space);
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--nt-text-variant);
+  font-size: 13px;
+}
+
 .web {
   margin: var(--nt-space) 2px 0;
   color: var(--nt-text-variant);

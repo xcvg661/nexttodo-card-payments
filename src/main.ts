@@ -1,5 +1,5 @@
 import "./style.css";
-import { arrange, type Card, daysUntil, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate } from "./cards";
+import { arrange, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
@@ -26,6 +26,7 @@ function daysOf(options: [string, string][], value: string) {
 }
 
 function days(value: number) {
+  let current = value;
   const select = document.createElement("nt-select") as HTMLElement & { value: string };
   select.value = String(value);
   for (let day = 1; day <= 31; day += 1) {
@@ -34,7 +35,11 @@ function days(value: number) {
     option.textContent = say().day(day);
     select.append(option);
   }
-  return select;
+  select.addEventListener("change", () => {
+    const picked = Number(select.value);
+    if (picked >= 1 && picked <= 31) current = picked;
+  });
+  return { select, read: () => current };
 }
 
 function input(value: string, placeholder: string) {
@@ -77,11 +82,13 @@ function form(card: Card | undefined, done: () => void) {
       const next: Card = {
         id: card?.id ?? crypto.randomUUID().slice(0, 12),
         name: title,
-        statement: Number(statement.value),
-        payment: Number(payment.value),
+        statement: statement.read(),
+        payment: payment.read(),
         note: note.value.trim(),
         order: card?.order ?? state.cards.reduce((last, item) => Math.max(last, item.order ?? 0), 0) + 1,
         due: due.value === "next" ? "next" : "same",
+        showNext: card?.showNext,
+        showCalendar: card?.showCalendar,
       };
       const kept = card?.paid;
       if (kept && kept === paymentDate(next)) next.paid = kept;
@@ -91,15 +98,28 @@ function form(card: Card | undefined, done: () => void) {
   const sheet = document.createElement("form");
   sheet.className = "sheet";
   sheet.addEventListener("submit", (event) => event.preventDefault());
-  sheet.append(field(t.name, name), field(t.statement, statement), field(t.payment, payment), field(t.dueMonth, due), field(t.note, note), actions);
+  sheet.append(field(t.name, name), field(t.statement, statement.select), field(t.payment, payment.select), field(t.dueMonth, due), field(t.note, note), actions);
   return sheet;
 }
 
+function withoutEmpty(card: Card): Card {
+  const next = { ...card };
+  if (next.showNext === undefined) delete next.showNext;
+  if (next.showCalendar === undefined) delete next.showCalendar;
+  if (next.paid === undefined) delete next.paid;
+  return next;
+}
+
 async function save(card: Card) {
-  await nt.storage.set(`card:${card.id}`, card);
-  await schedule([card]);
-  await refresh();
-  await nt.ui.toast(say().saved);
+  try {
+    await nt.storage.set(`card:${card.id}`, withoutEmpty(card));
+    await schedule([card]);
+    synced = false;
+    await refresh();
+    await nt.ui.toast(say().saved);
+  } catch (error) {
+    await nt.ui.toast(error instanceof Error ? error.message : say().needName);
+  }
 }
 
 async function markPaid(card: Card) {
@@ -114,6 +134,7 @@ async function markPaid(card: Card) {
 async function remove(card: Card) {
   if (!(await nt.ui.confirm(say().removeAsk(card.name)))) return;
   await nt.storage.remove(`card:${card.id}`);
+  await dropCalendar(card);
   if (nt.context.can.notify) for (const kind of ["statement", "soon", "due"]) await nt.notify.cancel(`${card.id}:${kind}`);
   await refresh();
 }
@@ -265,12 +286,17 @@ function drawAtMidnight() {
 }
 
 let drawing = false;
+let synced = false;
 async function refresh() {
   if (drawing) return;
   drawing = true;
   try {
     await load();
     draw();
+    if (!synced) {
+      synced = true;
+      void syncCalendar();
+    }
     drawAtMidnight();
   } finally {
     drawing = false;

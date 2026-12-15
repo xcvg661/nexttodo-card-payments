@@ -1,16 +1,44 @@
-import type { Json } from "@nexttodo/plugin";
+import type { Json, PluginOp } from "@nexttodo/plugin";
 
 /** One credit card. `id` is fixed when it is added, so a reminder is written once under that id.
  * `paid` is the payment date already settled, `YYYY-MM-DD`; the next one starts on its own. */
 /** `order` is the place chosen by hand. A paid card keeps it, and returns there once the next payment is open. */
 /** `due` says whether the payment day is in the statement's own month or the month after it. */
-export type Card = { id: string; name: string; statement: number; payment: number; note: string; paid?: string; order?: number; due?: "same" | "next" };
+export type Card = {
+  id: string;
+  name: string;
+  statement: number;
+  payment: number;
+  note: string;
+  paid?: string;
+  order?: number;
+  due?: "same" | "next";
+  /** Shown on the Next panel. Missing means yes. */
+  showNext?: boolean;
+  /** A repeating task on the calendar. Missing means yes. */
+  showCalendar?: boolean;
+};
 
 /** `manual` keeps the chosen order. `due` follows the days left, forwards or backwards. */
 export type SortMode = "manual" | "due";
-export type Settings = { hour: number; minute: number; ahead: number; sort: SortMode; reverse: boolean };
+export type Settings = {
+  hour: number;
+  minute: number;
+  ahead: number;
+  sort: SortMode;
+  reverse: boolean;
+  /** A card shows on Next when at most this many days are left. */
+  within: number;
+  /** Folder that holds the calendar tasks. */
+  folder?: string;
+};
 
-export const LIMITS = { hour: { min: 0, max: 23, default: 9 }, minute: { min: 0, max: 59, default: 0 }, ahead: { min: 0, max: 15, default: 1 } };
+export const LIMITS = {
+  hour: { min: 0, max: 23, default: 9 },
+  minute: { min: 0, max: 59, default: 0 },
+  ahead: { min: 0, max: 15, default: 1 },
+  within: { min: 0, max: 31, default: 7 },
+};
 
 const TEXT = {
   zh: {
@@ -66,6 +94,15 @@ const TEXT = {
     dueMonth: "还款在",
     dueSame: "出账当月",
     dueNext: "出账下月",
+    within: "接下来提前显示",
+    withinSub: "还剩这么多天，或已经过了还款日，才出现",
+    calendar: "日历",
+    nextList: "接下来",
+    picks: "显示哪些卡",
+    picksSub: "日历里是每月重复的事项，文件夹叫「信用卡还款」",
+    folder: "信用卡还款",
+    payTitle: (name: string) => `${name}还款`,
+    noneSoon: "这几天没有要还的卡",
   },
   en: {
     add: "Add a card",
@@ -120,12 +157,21 @@ const TEXT = {
     dueMonth: "Pay in",
     dueSame: "Statement month",
     dueNext: "Month after",
+    within: "Show on Next",
+    withinSub: "Only once this many days are left, or the payment day has passed",
+    calendar: "Calendar",
+    nextList: "Next",
+    picks: "Which cards",
+    picksSub: "The calendar gets a repeating task for each card, in the folder “Card payments”",
+    folder: "Card payments",
+    payTitle: (name: string) => `${name} payment`,
+    noneSoon: "Nothing due in this window",
   },
 };
 
 export const say = () => TEXT[nt.context.language];
 
-const isRecord = (value: Json | undefined): value is { [key: string]: Json } => typeof value === "object" && value !== null && !Array.isArray(value);
+const isRecord = (value: unknown): value is { [key: string]: Json } => typeof value === "object" && value !== null && !Array.isArray(value);
 const day = (value: Json | undefined) => (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 31 ? value : undefined);
 
 export function cardOf(value: Json | undefined): Card | undefined {
@@ -136,18 +182,21 @@ export function cardOf(value: Json | undefined): Card | undefined {
   const paid = typeof value.paid === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.paid) ? value.paid : undefined;
   const order = typeof value.order === "number" && Number.isInteger(value.order) ? value.order : undefined;
   const due = value.due === "same" || value.due === "next" ? value.due : undefined;
-  return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order, due };
+  const showNext = typeof value.showNext === "boolean" ? value.showNext : undefined;
+  const showCalendar = typeof value.showCalendar === "boolean" ? value.showCalendar : undefined;
+  return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order, due, showNext, showCalendar };
 }
 
-export function settingsOf(value: Json | undefined): Settings {
+export function settingsOf(value: unknown): Settings {
   const given = isRecord(value) ? value : {};
-  const one = (key: "hour" | "minute" | "ahead") => {
+  const one = (key: "hour" | "minute" | "ahead" | "within") => {
     const { min, max, default: none } = LIMITS[key];
     const found = given[key];
     return typeof found === "number" && Number.isInteger(found) && found >= min && found <= max ? found : none;
   };
   const sort = given.sort === "due" ? "due" : "manual";
-  return { hour: one("hour"), minute: one("minute"), ahead: one("ahead"), sort, reverse: given.reverse === true };
+  const folder = typeof given.folder === "string" && given.folder.length > 0 ? given.folder : undefined;
+  return { hour: one("hour"), minute: one("minute"), ahead: one("ahead"), within: one("within"), sort, reverse: given.reverse === true, folder };
 }
 
 export const state = { cards: [] as Card[], settings: settingsOf(undefined) };
@@ -217,6 +266,13 @@ export function paymentDate(card: Card, now = new Date()) {
 
 /** Whether this payment was marked paid. A new month's date no longer matches, so it comes back on its own. */
 export const settled = (card: Card, now = new Date()) => card.paid === paymentDate(card, now);
+export const showsNext = (card: Card) => card.showNext !== false;
+export const showsCalendar = (card: Card) => card.showCalendar !== false;
+
+/** Cards chosen for Next, once the payment is inside the window or already late. */
+export function dueSoon(cards: Card[] = state.cards, now = new Date()) {
+  return arrange(cards, now).filter((card) => showsNext(card) && !settled(card, now) && daysUntil(paymentDate(card, now), now) <= state.settings.within);
+}
 
 export function daysUntil(date: string, now = new Date()) {
   const [year, month, day] = date.split("-").map(Number);
@@ -264,14 +320,117 @@ export function reminders(card: Card, now = Date.now()) {
   ].filter((item) => item.at > now);
 }
 
-/** Replaces this device's notifications for these cards. The same id moves one already scheduled. */
+async function notify(run: () => Promise<void>) {
+  try {
+    await run();
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    if (code === "not_found" || code === "unsupported") return;
+    throw error;
+  }
+}
+
+/** Replaces this device's notifications for these cards. The same id moves one already scheduled.
+ * Only the next reminder for each card is kept, so many cards stay inside the 20-notification limit. */
 export async function schedule(cards: Card[]) {
   if (!nt.context.can.notify) return;
-  const wanted = new Map(cards.flatMap((card) => reminders(card).map((item) => [item.id, item] as const)));
-  const ids = cards.flatMap((card) => [`${card.id}:statement`, `${card.id}:soon`, `${card.id}:due`]);
-  for (const id of ids) {
-    const item = wanted.get(id);
-    if (item) await nt.notify.schedule(item);
-    else await nt.notify.cancel(id);
+  for (const card of cards) {
+    const upcoming = reminders(card).sort((a, b) => a.at - b.at);
+    const next = upcoming[0];
+    for (const kind of ["statement", "soon", "due"]) {
+      const id = `${card.id}:${kind}`;
+      if (next?.id === id) await notify(() => nt.notify.schedule(next));
+      else await notify(() => nt.notify.cancel(id));
+    }
+  }
+}
+
+const linkKey = (id: string) => `link:${id}`;
+
+/** The day a calendar task may enter Next: `within` days before the payment, or the payment day itself. */
+export function appearOn(card: Card, now = new Date()) {
+  return shift(paymentDate(card, now), showsNext(card) ? state.settings.within : 0);
+}
+
+let syncing: Promise<void> | undefined;
+
+/** Keeps one repeating task per card that should be on the calendar. Does nothing when the task already matches. */
+export function syncCalendar() {
+  syncing ??= syncCalendarOnce().finally(() => {
+    syncing = undefined;
+  });
+  return syncing;
+}
+
+async function syncCalendarOnce() {
+  const { tasks, folders } = await nt.data();
+  let folder = state.settings.folder;
+  const named = folders.find((item) => item.name === say().folder && item.parent_id === null);
+  const folderOk = folder !== undefined && folders.some((item) => item.id === folder);
+  if (!folderOk) {
+    folder = named?.id ?? nt.id();
+    if (!named) await nt.apply([{ op: "folder.create", id: folder, name: say().folder }]);
+    state.settings = { ...state.settings, folder };
+    await saveSettings();
+  }
+  const home = folder;
+  const inFolder = tasks.filter((item) => item.folder_id === home);
+  for (const card of state.cards) {
+    const linked = await nt.storage.get(linkKey(card.id));
+    const taskId = typeof linked === "string" ? linked : undefined;
+    const title = say().payTitle(card.name);
+    const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
+    const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
+    const extras = sameName.filter((item) => item !== task);
+    if (extras.length) await nt.apply(extras.map((item) => ({ op: "task.delete" as const, id: item.id })));
+    if (!showsCalendar(card)) {
+      if (task) await nt.apply([{ op: "task.delete", id: task.id }]);
+      if (taskId) await nt.storage.remove(linkKey(card.id));
+      continue;
+    }
+    const due = paymentDate(card);
+    const start = appearOn(card);
+    const wanted = { date: due, repeat: { every: 1, unit: "month" as const, from: "due" as const, days: [card.payment] } };
+    if (!task) {
+      if (taskId) continue;
+      const id = nt.id();
+      const create: PluginOp = { op: "task.create", id, title, folder_id: home, description: card.note, start, due: wanted };
+      await nt.apply([create]);
+      await nt.storage.set(linkKey(card.id), id);
+      continue;
+    }
+    if (task.id !== taskId) await nt.storage.set(linkKey(card.id), task.id);
+    const paid = settled(card);
+    const markedKey = `marked:${card.id}`;
+    const marked = await nt.storage.get(markedKey);
+    if (!paid && task.due && task.due.date > due && marked !== due) {
+      await nt.storage.set(`card:${card.id}`, { ...card, paid: due });
+      continue;
+    }
+    const ops: PluginOp[] = [];
+    if (task.title !== title || task.folder_id !== home || (task.description ?? "") !== card.note) {
+      ops.push({ op: "task.update", id: task.id, title, folder_id: home, description: card.note });
+    }
+    let markPaid = false;
+    if (paid) {
+      if (task.due?.date === due && marked !== due) {
+        ops.push({ op: "task.update", id: task.id, done: true, today: today() });
+        markPaid = true;
+      }
+    } else if (task.due?.date !== due || task.start !== start || task.due?.repeat?.days?.[0] !== card.payment || task.status === "done") {
+      ops.push(task.status === "done" ? { op: "task.update", id: task.id, due: wanted, start, done: false } : { op: "task.update", id: task.id, due: wanted, start });
+      if (marked === due) await nt.storage.remove(markedKey);
+    }
+    if (ops.length) await nt.apply(ops);
+    if (markPaid) await nt.storage.set(markedKey, due);
+  }
+}
+
+/** Removes the calendar task of a card that is itself being deleted. */
+export async function dropCalendar(card: Card) {
+  const linked = await nt.storage.get(linkKey(card.id));
+  if (typeof linked === "string") {
+    await nt.apply([{ op: "task.delete", id: linked }]);
+    await nt.storage.remove(linkKey(card.id));
   }
 }

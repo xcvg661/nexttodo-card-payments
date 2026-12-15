@@ -1,0 +1,39 @@
+body {
+  margin: 0;
+  color: var(--nt-text);
+  font-family: var(--nt-font);
+}
+
+.soon {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px var(--nt-space) 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--nt-group);
+  color: var(--nt-text);
+  font-size: 13px;
+}
+
+.name {
+  overflow: hidden;
+  color: var(--nt-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.when {
+  flex: none;
+  color: var(--nt-primary);
+  font-weight: 650;
+}
