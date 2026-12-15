@@ -1,17 +1,24 @@
 import "./settings.css";
-import { cardJson, LIMITS, load, say, saveSettings, type Settings, settingsOf, showsCalendar, showsNext, state, syncCalendar } from "./cards";
+import { cardJson, LIMITS, load, say, saveSettings, schedule, showsCalendar, showsNext, state, syncCalendar } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#settings")!;
 
+const queued = new Map<"hour" | "minute" | "ahead" | "within", number>();
+let queuedTimer = 0;
+
 function stepper(key: "hour" | "minute" | "ahead" | "within") {
   const { min, max } = LIMITS[key];
-  const control = document.createElement("nt-stepper") as HTMLElement & { value: string };
-  control.value = String(state.settings[key]);
+  const control = document.createElement("nt-stepper") as HTMLElement & { value: number };
   control.setAttribute("min", String(min));
   control.setAttribute("max", String(max));
   control.setAttribute("step", "1");
+  control.setAttribute("value", String(state.settings[key]));
   control.addEventListener("change", () => {
-    void save({ ...state.settings, [key]: Number(control.value) });
+    const value = Number(control.value);
+    if (!Number.isInteger(value)) return;
+    queued.set(key, value);
+    clearTimeout(queuedTimer);
+    queuedTimer = setTimeout(() => void flushNumbers(), 600);
   });
   return control;
 }
@@ -50,10 +57,30 @@ async function patch(id: string, change: { showNext?: boolean; showCalendar?: bo
   }
 }
 
-async function save(next: Settings) {
-  state.settings = settingsOf({ ...state.settings, ...next, folder: state.settings.folder });
-  await saveSettings();
-  await syncCalendar();
+async function flushNumbers() {
+  if (writing || queued.size === 0) return;
+  const changes = [...queued.entries()];
+  queued.clear();
+  writing = true;
+  let within = false;
+  let remind = false;
+  try {
+    for (const [key, value] of changes) {
+      const { min, max } = LIMITS[key];
+      if (value < min || value > max || state.settings[key] === value) continue;
+      state.settings = { ...state.settings, [key]: value };
+      if (key === "within") within = true;
+      else remind = true;
+    }
+    await saveSettings();
+    if (within) await syncCalendar();
+    if (remind) await schedule(state.cards);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    await nt.ui.toast(code === "too_fast" ? "改得太快了，等一分钟再调" : error instanceof Error ? error.message : say().needName);
+  } finally {
+    writing = false;
+  }
 }
 
 function draw() {
