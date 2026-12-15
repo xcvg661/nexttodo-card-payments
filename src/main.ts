@@ -118,9 +118,15 @@ async function markPaid(card: Card) {
   const due = paymentDate(card);
   const { paid: _paid, ...open } = card;
   const next: Card = settled(card) ? open : { ...card, paid: due };
-  await nt.storage.set(`card:${card.id}`, next);
-  await schedule([next]);
-  await refresh();
+  try {
+    await nt.storage.set(`card:${card.id}`, cardJson(next));
+    await schedule([next]);
+    await syncCalendar();
+    await refresh();
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    await nt.ui.toast(code === "too_fast" ? say().tooFast : error instanceof Error ? error.message : say().needName);
+  }
 }
 
 async function remove(card: Card) {
