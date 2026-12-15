@@ -46,7 +46,12 @@ async function refresh() {
   draw();
 }
 
+async function boot() {
+  await load();
+  draw();
+  await syncCalendar();
+}
+
 nt.on("data", () => void refresh());
-void syncCalendar();
 nt.on("context", () => draw());
-void refresh();
+void boot();

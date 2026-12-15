@@ -66,7 +66,7 @@ const TEXT = {
     settled: "已还完款",
     undo: "撤销已还",
     time: "提醒时间",
-    timeSub: "出账、临近还款和还款当天",
+    timeSub: "临近还款和还款当天，不出账日",
     ahead: "提前提醒",
     aheadSub: "还款日前几天再提醒一次，0 是不提前",
     days: "天",
@@ -129,7 +129,7 @@ const TEXT = {
     settled: "Paid",
     undo: "Undo paid",
     time: "Reminder time",
-    timeSub: "On the statement day, ahead of payment, and on the payment day",
+    timeSub: "Ahead of payment and on the payment day, not on the statement day",
     ahead: "Remind ahead",
     aheadSub: "How many days before the payment day, 0 for none",
     days: "days",
@@ -223,9 +223,23 @@ export async function load() {
   state.settings = settingsOf(await nt.storage.get("settings"));
 }
 
+/** JSON for storage. `folder` is left out until a calendar folder exists, because `undefined` is not JSON. */
+export function settingsJson(settings: Settings) {
+  const next: { [key: string]: Json } = {
+    hour: settings.hour,
+    minute: settings.minute,
+    ahead: settings.ahead,
+    within: settings.within,
+    sort: settings.sort,
+    reverse: settings.reverse,
+  };
+  if (settings.folder) next.folder = settings.folder;
+  return next;
+}
+
 /** Saves the reminder time and the chosen order. The page hears the change and draws again. */
 export async function saveSettings() {
-  await nt.storage.set("settings", state.settings);
+  await nt.storage.set("settings", settingsJson(state.settings));
 }
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -315,8 +329,8 @@ const shift = (date: string, days: number) => {
   return dateOf(next.getFullYear(), next.getMonth() + 1, next.getDate());
 };
 
-/** The reminders still ahead: the statement day, the chosen number of days before payment, and the day itself.
- * One marked paid has none until its next payment date. */
+/** The reminders still ahead: the chosen number of days before payment, and the payment day.
+ * The statement day is not a reminder. One marked paid has none until its next payment date. */
 export function reminders(card: Card, now = Date.now()) {
   const t = say();
   const when = new Date();
@@ -324,11 +338,7 @@ export function reminders(card: Card, now = Date.now()) {
   const pay = paymentDate(card, when);
   const ahead = state.settings.ahead;
   const soon = ahead > 0 ? [{ id: `${card.id}:soon`, at: at(shift(pay, ahead)), title: t.soonTitle, body: t.soonBody(card.name, ahead) }] : [];
-  return [
-    { id: `${card.id}:statement`, at: at(statementDate(card, when)), title: t.statementTitle, body: t.statementBody(card.name, card.payment) },
-    ...soon,
-    { id: `${card.id}:due`, at: at(pay), title: t.dueTitle, body: t.dueBody(card.name) },
-  ].filter((item) => item.at > now);
+  return [...soon, { id: `${card.id}:due`, at: at(pay), title: t.dueTitle, body: t.dueBody(card.name) }].filter((item) => item.at > now);
 }
 
 async function notify(run: () => Promise<void>) {
@@ -341,17 +351,28 @@ async function notify(run: () => Promise<void>) {
   }
 }
 
-/** Replaces this device's notifications for these cards. The same id moves one already scheduled.
- * Only the next reminder for each card is kept, so many cards stay inside the 20-notification limit. */
+const notified = new Map<string, string>();
+
+/** Replaces this device's notifications for these cards. The same time is not written again.
+ * An old statement-day reminder, and the single reminder used by 1.4.6, are cancelled once. */
 export async function schedule(cards: Card[]) {
   if (!nt.context.can.notify) return;
   for (const card of cards) {
-    const upcoming = reminders(card).sort((a, b) => a.at - b.at);
-    const next = upcoming[0];
-    for (const kind of ["statement", "soon", "due"]) {
+    const wanted = new Map(reminders(card).map((item) => [item.id, item]));
+    for (const kind of ["soon", "due"]) {
       const id = `${card.id}:${kind}`;
-      if (next?.id === id) await notify(() => nt.notify.schedule(next));
-      else await notify(() => nt.notify.cancel(id));
+      const item = wanted.get(id);
+      const signature = item ? `${item.at}|${item.title}|${item.body}` : "";
+      if (notified.get(id) === signature) continue;
+      if (!item) await notify(() => nt.notify.cancel(id));
+      else await notify(() => nt.notify.schedule(item));
+      notified.set(id, signature);
+    }
+    for (const kind of ["statement", "next"]) {
+      const id = `${card.id}:${kind}`;
+      if (notified.has(id)) continue;
+      await notify(() => nt.notify.cancel(id));
+      notified.set(id, "");
     }
   }
 }
@@ -381,11 +402,14 @@ async function syncCalendarOnce() {
   if (!folderOk) {
     folder = named?.id ?? nt.id();
     if (!named) await nt.apply([{ op: "folder.create", id: folder, name: say().folder }]);
-    state.settings = { ...state.settings, folder };
+    const stored = settingsOf(await nt.storage.get("settings"));
+    state.settings = { ...stored, folder };
     await saveSettings();
   }
   const home = folder;
   const inFolder = tasks.filter((item) => item.folder_id === home);
+  const pending: PluginOp[] = [];
+  const marks: [string, string][] = [];
   for (const card of state.cards) {
     const linked = await nt.storage.get(linkKey(card.id));
     const taskId = typeof linked === "string" ? linked : undefined;
@@ -402,6 +426,7 @@ async function syncCalendarOnce() {
     const due = paymentDate(card);
     const start = appearOn(card);
     const wanted = { date: due, repeat: { every: 1, unit: "month" as const, from: "due" as const, days: [card.payment] } };
+    const sameDay = (left?: string | null, right?: string) => (left ?? "").slice(0, 10) === (right ?? "");
     if (!task) {
       if (taskId) continue;
       const id = nt.id();
@@ -428,13 +453,17 @@ async function syncCalendarOnce() {
         ops.push({ op: "task.update", id: task.id, done: true, today: today() });
         markPaid = true;
       }
-    } else if (task.due?.date !== due || task.start !== start || task.due?.repeat?.days?.[0] !== card.payment || task.status === "done") {
+    } else if (task.due?.repeat?.days?.[0] !== card.payment || task.status === "done") {
       ops.push(task.status === "done" ? { op: "task.update", id: task.id, due: wanted, start, done: false } : { op: "task.update", id: task.id, due: wanted, start });
       if (marked === due) await nt.storage.remove(markedKey);
+    } else if (!sameDay(task.start, start)) {
+      ops.push({ op: "task.update", id: task.id, start });
     }
-    if (ops.length) await nt.apply(ops);
-    if (markPaid) await nt.storage.set(markedKey, due);
+    pending.push(...ops);
+    if (markPaid) marks.push([markedKey, due]);
   }
+  if (pending.length) await nt.apply(pending);
+  for (const [key, value] of marks) await nt.storage.set(key, value);
 }
 
 /** Removes the calendar task of a card that is itself being deleted. */
