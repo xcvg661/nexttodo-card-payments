@@ -4,7 +4,9 @@ Add a card on the plugin's page, with its name, statement day, payment day and a
 
 ![Card list](screenshot.jpg)
 
-The web app cannot send notifications; reminders come from the phone and desktop apps. Changing the reminder time replaces the ones already scheduled.
+Settings for reminder time, days ahead, when a card appears on Next, and each card's switches are applied only when you tap Save. Nothing changes until you save.
+
+The web app cannot send notifications; reminders come from the phone and desktop apps. After saving, the reminders already scheduled are replaced.
 
 [简体中文](README.md)
 

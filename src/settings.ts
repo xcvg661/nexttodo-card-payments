@@ -1,24 +1,47 @@
 import "./settings.css";
-import { cardJson, LIMITS, load, say, saveSettings, schedule, showsCalendar, showsNext, state, syncCalendar } from "./cards";
+import { cardJson, type Card, LIMITS, load, say, saveSettings, schedule, settingsOf, showsCalendar, showsNext, state, syncCalendar, type Settings } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#settings")!;
 
-const queued = new Map<"hour" | "minute" | "ahead" | "within", number>();
-let queuedTimer = 0;
+type CardChange = { showNext?: boolean; showCalendar?: boolean };
+type NumberKey = "hour" | "minute" | "ahead" | "within";
+const SETTING_KEYS = ["hour", "minute", "ahead", "within", "sort", "reverse"] as const;
 
-function stepper(key: "hour" | "minute" | "ahead" | "within") {
+/** What the user is editing, before anything is written. Nothing here touches NextTodo until Save. */
+let draft: Settings = { ...state.settings };
+const cardDraft = new Map<string, CardChange>();
+let dirty = false;
+let saving = false;
+
+function settingsChanged() {
+  return SETTING_KEYS.some((key) => draft[key] !== state.settings[key]);
+}
+
+function remindChanged() {
+  return draft.hour !== state.settings.hour || draft.minute !== state.settings.minute || draft.ahead !== state.settings.ahead;
+}
+
+function nextOn(card: Card) {
+  return cardDraft.get(card.id)?.showNext ?? showsNext(card);
+}
+
+function calOn(card: Card) {
+  return cardDraft.get(card.id)?.showCalendar ?? showsCalendar(card);
+}
+
+function stepper(key: NumberKey) {
   const { min, max } = LIMITS[key];
   const control = document.createElement("nt-stepper") as HTMLElement & { value: number };
   control.setAttribute("min", String(min));
   control.setAttribute("max", String(max));
   control.setAttribute("step", "1");
-  control.setAttribute("value", String(state.settings[key]));
+  control.setAttribute("value", String(draft[key]));
   control.addEventListener("change", () => {
     const value = Number(control.value);
-    if (!Number.isInteger(value)) return;
-    queued.set(key, value);
-    clearTimeout(queuedTimer);
-    queuedTimer = setTimeout(() => void flushNumbers(), 600);
+    if (!Number.isInteger(value) || value === draft[key]) return;
+    draft = { ...draft, [key]: value };
+    dirty = true;
+    draw();
   });
   return control;
 }
@@ -29,62 +52,54 @@ function toggle(label: string, on: boolean, change: (on: boolean) => void) {
   const name = document.createElement("span");
   name.textContent = label;
   const input = document.createElement("nt-switch") as HTMLElement & { checked: boolean };
-  let current = on;
   input.checked = on;
-  input.addEventListener("change", () => {
-    current = typeof input.checked === "boolean" && input.checked !== current ? input.checked : !current;
-    change(current);
-  });
+  input.addEventListener("change", () => change(!on));
   wrap.append(name, input);
   return wrap;
 }
 
-let writing = false;
-
-async function patch(id: string, change: { showNext?: boolean; showCalendar?: boolean }) {
-  const card = state.cards.find((item) => item.id === id);
-  if (!card || writing) return;
-  writing = true;
-  try {
-    await nt.storage.set(`card:${id}`, cardJson({ ...card, ...change }));
-    await load();
-    try {
-      await syncCalendar();
-    } catch (error) {
-      const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
-      await nt.ui.toast(code === "too_fast" ? "改得太快了，等一分钟再试" : error instanceof Error ? error.message : say().needName);
-    }
-  } catch (error) {
-    await nt.ui.toast(error instanceof Error ? error.message : say().needName);
-  } finally {
-    writing = false;
-    draw();
-  }
+function stageCard(id: string, change: CardChange) {
+  const saved = state.cards.find((item) => item.id === id);
+  if (!saved) return;
+  const base: CardChange = { showNext: showsNext(saved), showCalendar: showsCalendar(saved) };
+  const next = { ...base, ...cardDraft.get(id), ...change };
+  if (next.showNext === base.showNext && next.showCalendar === base.showCalendar) cardDraft.delete(id);
+  else cardDraft.set(id, next);
+  dirty = settingsChanged() || cardDraft.size > 0;
+  draw();
 }
 
-async function flushNumbers() {
-  if (writing || queued.size === 0) return;
-  const changes = [...queued.entries()];
-  queued.clear();
-  writing = true;
-  let within = false;
-  let remind = false;
+/** Applies the draft once. Unchanged cards and settings are not written at all. */
+async function saveAll() {
+  if (saving || !dirty) return;
+  saving = true;
+  const settingsNeedSave = settingsChanged();
+  const remindNeed = remindChanged();
   try {
-    for (const [key, value] of changes) {
-      const { min, max } = LIMITS[key];
-      if (value < min || value > max || state.settings[key] === value) continue;
-      state.settings = { ...state.settings, [key]: value };
-      if (key === "within") within = true;
-      else remind = true;
+    if (settingsNeedSave) {
+      state.settings = settingsOf({ ...state.settings, ...draft, folder: state.settings.folder });
+      await saveSettings();
     }
-    await saveSettings();
-    if (within) await syncCalendar();
-    if (remind) await schedule(state.cards);
+    for (const [id, change] of cardDraft) {
+      const saved = state.cards.find((item) => item.id === id);
+      if (!saved) continue;
+      const next = cardJson({ ...saved, ...change });
+      if (next.showNext === saved.showNext && next.showCalendar === saved.showCalendar) continue;
+      await nt.storage.set(`card:${id}`, next);
+    }
+    await load();
+    await syncCalendar();
+    cardDraft.clear();
+    draft = { ...state.settings };
+    dirty = false;
+    draw();
+    if (remindNeed) await schedule(state.cards);
+    await nt.ui.toast(say().saved);
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
-    await nt.ui.toast(code === "too_fast" ? "改得太快了，等一分钟再调" : error instanceof Error ? error.message : say().needName);
+    await nt.ui.toast(code === "too_fast" ? say().tooFast : error instanceof Error ? error.message : say().needName);
   } finally {
-    writing = false;
+    saving = false;
   }
 }
 
@@ -120,6 +135,7 @@ function draw() {
   withinEnd.append(stepper("within"), document.createTextNode(t.days));
   within.append(t.within, withinSub, withinEnd);
   group.append(row, ahead, within);
+
   const picks = document.createElement("section");
   picks.className = "group picks";
   const head = document.createElement("nt-row");
@@ -131,14 +147,34 @@ function draw() {
   for (const card of state.cards) {
     const line = document.createElement("nt-row");
     line.textContent = card.name;
-    const end = document.createElement("span");
-    end.slot = "end";
-    end.className = "time";
-    end.append(toggle(t.nextList, showsNext(card), (on) => patch(card.id, { showNext: on })), toggle(t.calendar, showsCalendar(card), (on) => patch(card.id, { showCalendar: on })));
-    line.append(end);
+    const controls = document.createElement("span");
+    controls.slot = "end";
+    controls.className = "time";
+    controls.append(
+      toggle(t.nextList, nextOn(card), (on) => stageCard(card.id, { showNext: on })),
+      toggle(t.calendar, calOn(card), (on) => stageCard(card.id, { showCalendar: on })),
+    );
+    line.append(controls);
     picks.append(line);
   }
-  root.replaceChildren(group, picks);
+
+  const parts: HTMLElement[] = [group, picks];
+  if (dirty) {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = t.unsaved;
+    parts.push(hint);
+  }
+  const footer = document.createElement("div");
+  footer.className = "save-row";
+  const save = document.createElement("nt-button");
+  save.textContent = t.save;
+  if (!dirty) save.setAttribute("disabled", "");
+  save.addEventListener("click", () => void saveAll());
+  footer.append(save);
+  parts.push(footer);
+  root.replaceChildren(...parts);
+
   if (!nt.context.can.notify) {
     const note = document.createElement("p");
     note.className = "web";
@@ -147,8 +183,16 @@ function draw() {
   }
 }
 
+async function reload() {
+  await load();
+  draft = { ...state.settings };
+  cardDraft.clear();
+  dirty = false;
+  draw();
+}
+
 nt.on("data", () => {
-  if (!writing) void load().then(draw);
+  if (!dirty && !saving) void reload();
 });
 nt.on("context", () => draw());
-void load().then(draw);
+void reload();

@@ -33,6 +33,21 @@ body {
   font-size: 13px;
 }
 
+.save-row {
+  margin-top: var(--nt-space);
+}
+
+.save-row nt-button {
+  width: 100%;
+  min-height: 44px;
+}
+
+.hint {
+  margin: var(--nt-space) 2px 0;
+  color: var(--nt-text-variant);
+  font-size: 13px;
+}
+
 .web {
   margin: var(--nt-space) 2px 0;
   color: var(--nt-text-variant);
