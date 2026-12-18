@@ -294,7 +294,7 @@ async function refresh() {
     if (!synced) {
       synced = true;
       void syncCalendar();
-      void schedule(state.cards);
+      if (nt.context.place === "page") void schedule(state.cards).catch(() => undefined);
     }
     drawAtMidnight();
   } finally {

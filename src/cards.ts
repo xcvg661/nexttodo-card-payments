@@ -363,12 +363,27 @@ async function notify(run: () => Promise<void>) {
   }
 }
 
+const NOTIFIED_KEY = "notified";
 const notified = new Map<string, string>();
+let notifiedLoaded = false;
+
+/** The reminders scheduled on this device, persisted so reloading a frame does not reschedule them. */
+async function loadNotified() {
+  if (notifiedLoaded) return;
+  notifiedLoaded = true;
+  const value = await nt.storage.get(NOTIFIED_KEY);
+  if (!isRecord(value)) return;
+  for (const [id, signature] of Object.entries(value)) {
+    if (typeof signature === "string") notified.set(id, signature);
+  }
+}
 
 /** Replaces this device's notifications for these cards. The same time is not written again.
  * An old statement-day reminder, and the single reminder used by 1.4.6, are cancelled once. */
 export async function schedule(cards: Card[]) {
   if (!nt.context.can.notify) return;
+  await loadNotified();
+  let changed = false;
   for (const card of cards) {
     const wanted = new Map(reminders(card).map((item) => [item.id, item]));
     for (const kind of ["soon", "due"]) {
@@ -379,14 +394,17 @@ export async function schedule(cards: Card[]) {
       if (!item) await notify(() => nt.notify.cancel(id));
       else await notify(() => nt.notify.schedule(item));
       notified.set(id, signature);
+      changed = true;
     }
     for (const kind of ["statement", "next"]) {
       const id = `${card.id}:${kind}`;
       if (notified.has(id)) continue;
       await notify(() => nt.notify.cancel(id));
       notified.set(id, "");
+      changed = true;
     }
   }
+  if (changed) await nt.storage.set(NOTIFIED_KEY, Object.fromEntries(notified));
 }
 
 const linkKey = (id: string) => `link:${id}`;
