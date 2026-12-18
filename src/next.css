@@ -9,30 +9,29 @@ body {
 .soon {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 6px;
   margin: 8px var(--nt-card-margin, var(--nt-space)) 0;
-  overflow: hidden;
-  border-radius: var(--nt-radius, 16px);
-  background: var(--nt-group);
-  box-shadow: var(--nt-card-edge, none);
-  -webkit-backdrop-filter: var(--nt-card-backdrop, none);
-  backdrop-filter: var(--nt-card-backdrop, none);
 }
 
 .chip {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  min-height: 36px;
+  min-width: 0;
+  min-height: 32px;
   margin: 0;
-  padding: 4px 10px;
-  border-radius: var(--nt-radius-small, 999px);
+  padding: 3px 10px;
+  border-radius: 999px;
   background: var(--nt-surface-container, var(--nt-group));
   font-size: .8125em;
+  white-space: nowrap;
 }
 
 .name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
