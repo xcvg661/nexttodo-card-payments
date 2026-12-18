@@ -2,13 +2,21 @@ body {
   margin: 0;
   color: var(--nt-text);
   font-family: var(--nt-font);
+  font-size: var(--nt-font-size, 16px);
+  line-height: var(--nt-line-height, 1.4);
 }
 
 .soon {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 8px var(--nt-space) 0;
+  margin: 8px var(--nt-card-margin, var(--nt-space)) 0;
+  overflow: hidden;
+  border-radius: var(--nt-radius, 16px);
+  background: var(--nt-group);
+  box-shadow: var(--nt-card-edge, none);
+  -webkit-backdrop-filter: var(--nt-card-backdrop, none);
+  backdrop-filter: var(--nt-card-backdrop, none);
 }
 
 .chip {
@@ -19,15 +27,13 @@ body {
   min-height: 36px;
   margin: 0;
   padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--nt-group);
-  color: var(--nt-text);
-  font-size: 13px;
+  border-radius: var(--nt-radius-small, 999px);
+  background: var(--nt-surface-container, var(--nt-group));
+  font-size: .8125em;
 }
 
 .name {
   overflow: hidden;
-  color: var(--nt-text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

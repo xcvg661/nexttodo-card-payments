@@ -2,6 +2,8 @@ body {
   margin: 0;
   color: var(--nt-text);
   font-family: var(--nt-font);
+  font-size: var(--nt-font-size, 16px);
+  line-height: var(--nt-line-height, 1.4);
 }
 
 #settings {
@@ -10,8 +12,11 @@ body {
 
 .group {
   overflow: hidden;
-  border-radius: 18px;
+  border-radius: var(--nt-radius, 18px);
   background: var(--nt-group);
+  box-shadow: var(--nt-card-edge, none);
+  -webkit-backdrop-filter: var(--nt-card-backdrop, none);
+  backdrop-filter: var(--nt-card-backdrop, none);
 }
 
 .time {
@@ -30,7 +35,7 @@ body {
   gap: 4px;
   min-height: 44px;
   color: var(--nt-text-variant);
-  font-size: 13px;
+  font-size: .8125em;
 }
 
 .save-row {
@@ -40,16 +45,17 @@ body {
 .save-row nt-button {
   width: 100%;
   min-height: 44px;
+  border-radius: var(--nt-radius-button, 16px);
 }
 
 .hint {
   margin: var(--nt-space) 2px 0;
   color: var(--nt-text-variant);
-  font-size: 13px;
+  font-size: .8125em;
 }
 
 .web {
   margin: var(--nt-space) 2px 0;
   color: var(--nt-text-variant);
-  font-size: 13px;
+  font-size: .8125em;
 }
