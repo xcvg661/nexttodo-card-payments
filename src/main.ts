@@ -186,10 +186,10 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   when.textContent = paid ? t.settled : left === 0 ? t.today : left === 1 ? t.tomorrow : left > 1 ? t.left(left) : t.overdue(-left);
   const meta = document.createElement("p");
   meta.className = "meta";
-  meta.textContent = `${t.statement} ${t.day(card.statement)} · ${t.payment} ${t.day(card.payment)} · ${dueMonth(card) === "next" ? t.dueNext : t.dueSame}${card.note ? ` · ${card.note}` : ""}`;
+  meta.textContent = `${t.statementShort} ${card.statement} · ${t.paymentShort} ${card.payment} · ${dueMonth(card) === "next" ? t.dueNextShort : t.dueSameShort}${card.note ? ` · ${card.note}` : ""}`;
   const text = document.createElement("div");
   text.className = "text";
-  text.append(heading, meta);
+  text.append(heading);
   const top = document.createElement("div");
   top.className = "top";
   top.append(mark, text, when);
@@ -216,7 +216,7 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
       }),
     );
   }
-  article.append(top, track);
+  article.append(top, meta, track);
   if (open) article.append(form(card, () => draw()));
   else article.append(actions);
   return article;
