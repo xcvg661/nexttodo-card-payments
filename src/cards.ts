@@ -408,6 +408,7 @@ export async function schedule(cards: Card[]) {
 }
 
 const linkKey = (id: string) => `link:${id}`;
+const sameDate = (left?: string | null, right?: string) => (left ?? "").slice(0, 10) === (right ?? "");
 
 /** The day a calendar task may enter Next: `within` days before the payment, or the payment day itself. */
 export function appearOn(card: Card, now = new Date()) {
@@ -497,6 +498,72 @@ async function syncCalendarOnce() {
   for (const key of unlinks) await nt.storage.remove(key);
   for (const [key, value] of links) await nt.storage.set(key, value);
   for (const [key, value] of marks) await nt.storage.set(key, value);
+}
+
+/** Syncs one card's calendar task only. Used when a single card's switches change. */
+export async function syncCard(card: Card) {
+  const { tasks, folders } = await nt.data();
+  let folder = state.settings.folder;
+  const named = folders.find((item) => item.name === say().folder && item.parent_id === null);
+  if (folder === undefined || !folders.some((item) => item.id === folder)) {
+    folder = named?.id ?? nt.id();
+    if (!named) await nt.apply([{ op: "folder.create", id: folder, name: say().folder }]);
+    const stored = settingsOf(await nt.storage.get("settings"));
+    state.settings = { ...stored, folder };
+    await saveSettings();
+  }
+  const home = folder;
+  const linked = await nt.storage.get(linkKey(card.id));
+  const taskId = typeof linked === "string" ? linked : undefined;
+  const title = say().payTitle(card.name);
+  const inFolder = tasks.filter((item) => item.folder_id === home);
+  const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
+  const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
+  const extras = sameName.filter((item) => item !== task);
+  if (extras.length) await nt.apply(extras.map((item) => ({ op: "task.delete" as const, id: item.id })));
+
+  if (!showsCalendar(card)) {
+    if (task) await nt.apply([{ op: "task.delete", id: task.id }]);
+    if (taskId) await nt.storage.remove(linkKey(card.id));
+    return;
+  }
+  const due = paymentDate(card);
+  const start = appearOn(card);
+  const wanted = { date: due, repeat: { every: 1, unit: "month" as const, from: "due" as const, days: [card.payment] } };
+  if (!task) {
+    if (taskId) await nt.storage.remove(linkKey(card.id));
+    const id = nt.id();
+    await nt.apply([{ op: "task.create", id, title, folder_id: home, description: card.note, start, due: wanted }]);
+    await nt.storage.set(linkKey(card.id), id);
+    return;
+  }
+  if (task.id !== taskId) await nt.storage.set(linkKey(card.id), task.id);
+
+  const paid = settled(card);
+  const markedKey = `marked:${card.id}`;
+  const marked = await nt.storage.get(markedKey);
+  if (!paid && task.due && task.due.date > due && marked !== due) {
+    await nt.storage.set(`card:${card.id}`, cardJson({ ...card, paid: due }));
+    return;
+  }
+  const ops: PluginOp[] = [];
+  if (task.title !== title || task.folder_id !== home || (task.description ?? "") !== card.note) {
+    ops.push({ op: "task.update", id: task.id, title, folder_id: home, description: card.note });
+  }
+  let markPaid = false;
+  if (paid) {
+    if (task.due?.date === due && marked !== due) {
+      ops.push({ op: "task.update", id: task.id, done: true, today: today() });
+      markPaid = true;
+    }
+  } else if (task.due?.repeat?.days?.[0] !== card.payment || task.status === "done") {
+    ops.push(task.status === "done" ? { op: "task.update", id: task.id, due: wanted, start, done: false } : { op: "task.update", id: task.id, due: wanted, start });
+    if (marked === due) await nt.storage.remove(markedKey);
+  } else if (!sameDate(task.start, start)) {
+    ops.push({ op: "task.update", id: task.id, start });
+  }
+  if (ops.length) await nt.apply(ops);
+  if (markPaid) await nt.storage.set(markedKey, due);
 }
 
 /** Removes the calendar task of a card that is itself being deleted. */

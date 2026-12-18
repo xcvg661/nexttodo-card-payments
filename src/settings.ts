@@ -1,5 +1,5 @@
 import "./settings.css";
-import { cardJson, type Card, LIMITS, load, say, saveSettings, schedule, settingsOf, showsCalendar, showsNext, state, syncCalendar, type Settings } from "./cards";
+import { cardJson, type Card, LIMITS, load, say, saveSettings, schedule, settingsOf, showsCalendar, showsNext, state, syncCalendar, syncCard, type Settings } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#settings")!;
 
@@ -75,6 +75,8 @@ async function saveAll() {
   saving = true;
   const settingsNeedSave = settingsChanged();
   const remindNeed = remindChanged();
+  const withinChanged = draft.within !== state.settings.within;
+  const changedCards: Card[] = [];
   try {
     if (settingsNeedSave) {
       state.settings = settingsOf({ ...state.settings, ...draft, folder: state.settings.folder });
@@ -86,9 +88,11 @@ async function saveAll() {
       const next = cardJson({ ...saved, ...change });
       if (next.showNext === saved.showNext && next.showCalendar === saved.showCalendar) continue;
       await nt.storage.set(`card:${id}`, next);
+      changedCards.push(next);
     }
+    if (withinChanged || !state.settings.folder) await syncCalendar();
+    else for (const card of changedCards) await syncCard(card);
     await load();
-    await syncCalendar();
     cardDraft.clear();
     draft = { ...state.settings };
     dirty = false;
