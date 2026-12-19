@@ -43,7 +43,6 @@ body {
   font-weight: 650;
 }
 
-.when.tone-ok { color: var(--nt-success); }
-.when.tone-near { color: var(--nt-warn); }
-.when.tone-close { color: color-mix(in srgb, var(--nt-error) 62%, var(--nt-warn)); }
-.when.tone-late { color: var(--nt-error); }
+.when.tone-week { color: #E0906C; }
+.when.tone-soon { color: #DF5F85; }
+.when.tone-due { color: #E53333; }

@@ -1,5 +1,5 @@
 import "./style.css";
-import { arrange, cardJson, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard, tone } from "./cards";
+import { cardJson, type Card, type Debt, daysUntil, debtJson, debtSettled, dropCalendar, dueMonth, load, money, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard, syncDebt, today, tone } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
@@ -143,6 +143,144 @@ async function remove(card: Card) {
   await refresh(false);
 }
 
+function debtForm(debt: Debt | undefined, done: () => void) {
+  const t = say();
+  const name = input(debt?.name ?? "", t.debtNamePlaceholder);
+  const way = daysOf([["in", t.debtIn], ["out", t.debtOut]], debt?.way ?? "in");
+  const date = document.createElement("input");
+  date.type = "date";
+  date.value = debt?.date ?? today();
+  const amount = document.createElement("input");
+  amount.inputMode = "decimal";
+  amount.value = debt ? String(debt.amount) : "";
+  amount.placeholder = "0";
+  const note = input(debt?.note ?? "", t.notePlaceholder);
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  actions.append(
+    button(t.cancel, "text", done),
+    ...(debt ? [button(t.remove, "danger", () => void removeDebt(debt))] : []),
+    button(t.save, undefined, () => {
+      const title = name.value.trim();
+      const value = Number(amount.value);
+      if (!title) {
+        void nt.ui.toast(t.needName);
+        return;
+      }
+      if (!Number.isFinite(value) || value < 0) {
+        void nt.ui.toast(t.debtAmount);
+        return;
+      }
+      const next: Debt = {
+        id: debt?.id ?? crypto.randomUUID().slice(0, 12),
+        name: title,
+        way: way.value === "out" ? "out" : "in",
+        date: date.value || today(),
+        amount: value,
+        note: note.value.trim(),
+        order: debt?.order ?? state.debts.reduce((last, item) => Math.max(last, item.order ?? 0), 0) + 1,
+        showNext: debt?.showNext,
+        showCalendar: debt?.showCalendar,
+      };
+      if (debt && debt.paid === debt.date && debt.date === next.date) next.paid = debt.paid;
+      void saveDebt(next).then(done);
+    }),
+  );
+  const sheet = document.createElement("form");
+  sheet.className = "sheet";
+  sheet.addEventListener("submit", (event) => event.preventDefault());
+  sheet.append(field(t.debtName, name), field(t.debtWay, way), field(t.debtDate, date), field(t.debtAmount, amount), field(t.note, note), actions);
+  return sheet;
+}
+
+async function saveDebt(debt: Debt) {
+  try {
+    await nt.storage.set(`debt:${debt.id}`, debtJson(debt));
+    await load();
+    await schedule([]);
+    await syncDebt(debt);
+    await refresh(false);
+    await nt.ui.toast(say().saved);
+  } catch (error) {
+    await nt.ui.toast(error instanceof Error ? error.message : say().needName);
+  }
+}
+
+async function markDebt(debt: Debt) {
+  const { paid: _paid, ...open } = debt;
+  const next: Debt = debtSettled(debt) ? open : { ...debt, paid: debt.date };
+  try {
+    await nt.storage.set(`debt:${debt.id}`, debtJson(next));
+    await load();
+    await schedule([]);
+    await syncDebt(next);
+    await refresh(false);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    await nt.ui.toast(code === "too_fast" ? say().tooFast : error instanceof Error ? error.message : say().needName);
+  }
+}
+
+async function removeDebt(debt: Debt) {
+  if (!(await nt.ui.confirm(say().removeAsk(debt.name)))) return;
+  await nt.storage.remove(`debt:${debt.id}`);
+  await dropCalendar(debt);
+  if (nt.context.can.notify) await nt.notify.cancel(`${debt.id}:soon`);
+  await refresh(false);
+}
+
+function debtWallet(debt: Debt, open: boolean, place: { up: boolean; down: boolean }) {
+  const t = say();
+  const left = daysUntil(debt.date);
+  const paid = debtSettled(debt);
+  const article = document.createElement("article");
+  article.className = `card${paid ? " paid" : ""}`;
+  const mark = document.createElement("div");
+  mark.className = "mark";
+  mark.textContent = debt.name.slice(0, 1);
+  const heading = document.createElement("h2");
+  heading.textContent = debt.name;
+  const when = document.createElement("p");
+  when.className = paid ? "when" : `when ${tone(left)}`;
+  when.textContent = paid ? t.settled : left === 0 ? t.today : left === 1 ? t.tomorrow : left > 1 ? t.left(left) : t.overdue(-left);
+  const meta = document.createElement("p");
+  meta.className = "meta";
+  const line = document.createElement("span");
+  line.textContent = t.debtLine(debt.way === "in" ? t.debtPay : t.debtCollect, t.monthDay(debt.date), money(debt.amount));
+  meta.append(line);
+  if (debt.note) {
+    const extra = document.createElement("span");
+    extra.textContent = debt.note;
+    meta.append(extra);
+  }
+  const text = document.createElement("div");
+  text.className = "text";
+  text.append(heading);
+  const top = document.createElement("div");
+  top.className = "top";
+  top.append(mark, text, when);
+  const track = document.createElement("div");
+  track.className = paid ? "track" : `track ${tone(left)}`;
+  const bar = document.createElement("span");
+  bar.style.width = paid || left <= 0 ? "100%" : `${Math.max(4, Math.min(100, Math.round(((30 - Math.min(left, 30)) / 30) * 100)))}%`;
+  track.append(bar);
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  actions.append(button(paid ? t.undo : t.settled, "text", () => void markDebt(debt)));
+  if (sorting && !paid && state.settings.sort === "manual") {
+    const up = button(t.up, "text", () => void move(debt.id, -1));
+    const down = button(t.down, "text", () => void move(debt.id, 1));
+    if (!place.up) up.setAttribute("disabled", "");
+    if (!place.down) down.setAttribute("disabled", "");
+    actions.append(up, down);
+  }
+  article.append(top, meta, track);
+  if (open) article.append(debtForm(debt, () => draw()));
+  else article.append(actions);
+  if (open) return article;
+  return swipe(debt, article);
+}
+
 async function chooseSort(at: HTMLElement) {
   const t = say();
   const current = state.settings.sort === "manual" ? "manual" : state.settings.reverse ? "later" : "soon";
@@ -165,19 +303,23 @@ async function chooseSort(at: HTMLElement) {
   await saveSettings();
 }
 
-async function move(card: Card, step: -1 | 1) {
-  const now = new Date();
-  const open = arrange(state.cards, now).filter((item) => !settled(item, now));
-  const at = open.findIndex((item) => item.id === card.id);
+async function move(id: string, step: -1 | 1) {
+  const open = pieces(new Date()).filter((item) => !item.paid);
+  const at = open.findIndex((item) => item.id === id);
   const other = open[at + step];
   if (at < 0 || !other) return;
-  const ranked = open.map((item, index) => ({ ...item, order: item.order ?? index + 1 }));
+  const ranked = open.map((item, index) => ({ ...item, order: item.order === Number.MAX_SAFE_INTEGER ? index + 1 : item.order }));
   const here = ranked[at]!;
   const there = ranked[at + step]!;
   [here.order, there.order] = [there.order, here.order];
-  await nt.storage.set(`card:${here.id}`, cardJson(here));
-  await nt.storage.set(`card:${there.id}`, cardJson(there));
+  await writeOrder(here);
+  await writeOrder(there);
   await refresh(false);
+}
+
+async function writeOrder(item: Piece) {
+  if (item.card) await nt.storage.set(`card:${item.card.id}`, cardJson({ ...item.card, order: item.order }));
+  if (item.debt) await nt.storage.set(`debt:${item.debt.id}`, debtJson({ ...item.debt, order: item.order }));
 }
 
 function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }) {
@@ -200,10 +342,8 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   const meta = document.createElement("p");
   meta.className = "meta";
   const bill = document.createElement("span");
-  bill.textContent = t.metaBill(card.statement);
-  const pay = document.createElement("span");
-  pay.textContent = dueMonth(card) === "next" ? t.metaPayNext(card.payment) : t.metaPaySame(card.payment);
-  meta.append(bill, pay);
+  bill.textContent = t.billLine(card.statement, card.payment);
+  meta.append(bill);
   if (card.note) {
     const extra = document.createElement("span");
     extra.textContent = card.note;
@@ -224,8 +364,8 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   actions.className = "actions";
   actions.append(button(paid ? t.undo : t.settled, "text", () => void markPaid(card)));
   if (sorting && !paid && state.settings.sort === "manual") {
-    const up = button(t.up, "text", () => void move(card, -1));
-    const down = button(t.down, "text", () => void move(card, 1));
+    const up = button(t.up, "text", () => void move(card.id, -1));
+    const down = button(t.down, "text", () => void move(card.id, 1));
     if (!place.up) up.setAttribute("disabled", "");
     if (!place.down) down.setAttribute("disabled", "");
     actions.append(up, down);
@@ -240,7 +380,7 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
 const REVEAL = 76;
 
 /** Slide the card left to uncover Edit. A vertical move keeps scrolling the page. */
-function swipe(card: Card, article: HTMLElement) {
+function swipe(card: { id: string }, article: HTMLElement) {
   const shell = document.createElement("div");
   shell.className = "swipe";
   const edit = document.createElement("button");
@@ -309,14 +449,23 @@ function swipe(card: Card, article: HTMLElement) {
   return shell;
 }
 
+type Piece = { id: string; left: number; paid: boolean; order: number; card?: Card; debt?: Debt };
+
+function pieces(now: Date): Piece[] {
+  const cards = state.cards.map((card) => ({ id: card.id, left: daysUntil(paymentDate(card, now), now), paid: settled(card, now), order: card.order ?? Number.MAX_SAFE_INTEGER, card }));
+  const debts = state.debts.map((debt) => ({ id: debt.id, left: daysUntil(debt.date, now), paid: debtSettled(debt), order: debt.order ?? Number.MAX_SAFE_INTEGER, debt }));
+  const direction = state.settings.reverse ? -1 : 1;
+  return [...cards, ...debts].sort((a, b) => Number(a.paid) - Number(b.paid) || (state.settings.sort === "due" ? direction * (a.left - b.left) : a.order - b.order) || a.order - b.order);
+}
+
 function draw(editing?: string) {
   const t = say();
   const now = new Date();
-  const cards = arrange(state.cards, now);
-  const open = cards.filter((card) => !settled(card, now));
+  const rows = pieces(now);
+  const open = rows.filter((row) => !row.paid);
   const list = document.createElement("section");
   list.className = "wallet";
-  if (!cards.length && !editing) {
+  if (!rows.length && !editing) {
     const empty = document.createElement("nt-empty");
     empty.setAttribute("icon", "credit-card");
     empty.textContent = t.empty;
@@ -325,29 +474,42 @@ function draw(editing?: string) {
     sub.textContent = t.emptySub;
     empty.append(sub);
     list.append(empty);
-  } else list.append(...cards.map((card) => wallet(card, card.id === editing, { up: card.id !== open[0]?.id, down: card.id !== open.at(-1)?.id })));
+  } else list.append(...rows.map((row) => row.card ? wallet(row.card, row.card.id === editing, { up: row.id !== open[0]?.id, down: row.id !== open.at(-1)?.id }) : debtWallet(row.debt!, row.debt!.id === editing, { up: row.id !== open[0]?.id, down: row.id !== open.at(-1)?.id })));
   if (editing === "new") list.append(form(undefined, () => draw()));
-  const head = document.createElement("div");
-  head.className = "head";
-  if (cards.length > 1) {
-    const sort = document.createElement("button");
-    sort.type = "button";
-    sort.className = "sort-btn";
-    sort.setAttribute("aria-label", t.sort);
-    sort.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M7 12h10M11 18h2"/></svg>';
-    sort.addEventListener("click", () => void chooseSort(sort));
-    head.append(sort);
-  }
+  if (editing === "debt") list.append(debtForm(undefined, () => draw()));
   const bar = document.createElement("div");
   bar.className = "bar";
-  const add = button(t.add, undefined, () => {
-    sorting = false;
-    openSwipe = undefined;
-    draw("new");
-  });
+  const add = button(t.add, undefined, () => void addNew(add));
   add.className = "add";
-  if (editing !== "new") bar.append(add);
-  app.replaceChildren(...(cards.length > 1 ? [head] : []), list, bar);
+  if (editing !== "new" && editing !== "debt") bar.append(add);
+  const parts: HTMLElement[] = [list, bar];
+  if (rows.length > 1) parts.push(sortButton());
+  app.replaceChildren(...parts);
+}
+
+function sortButton() {
+  const sort = document.createElement("button");
+  sort.type = "button";
+  sort.className = "sort-btn";
+  sort.setAttribute("aria-label", say().sort);
+  sort.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M7 12h10M11 18h2"/></svg>';
+  sort.addEventListener("click", () => void chooseSort(sort));
+  return sort;
+}
+
+async function addNew(at: HTMLElement) {
+  const t = say();
+  const chosen = await nt.ui.choose(
+    [
+      { value: "card", label: t.addCard },
+      { value: "debt", label: t.addDebt },
+    ],
+    { at },
+  );
+  if (chosen !== "card" && chosen !== "debt") return;
+  sorting = false;
+  openSwipe = undefined;
+  draw(chosen === "card" ? "new" : "debt");
 }
 
 let midnight = 0;

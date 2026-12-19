@@ -1,5 +1,5 @@
 import "./next.css";
-import { daysUntil, dueSoon, load, paymentDate, say, state, syncCalendar, tone } from "./cards";
+import { load, say, soonItems, state, syncCalendar, tone } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#next")!;
 
@@ -13,7 +13,7 @@ function when(left: number) {
 
 function draw() {
   const now = new Date();
-  const cards = dueSoon(undefined, now);
+  const cards = soonItems(now);
   if (!cards.length) {
     root.replaceChildren();
     return;
@@ -21,7 +21,7 @@ function draw() {
   const list = document.createElement("section");
   list.className = "soon";
   for (const card of cards) {
-    const left = daysUntil(paymentDate(card, now), now);
+    const left = card.left;
     const chip = document.createElement("div");
     chip.className = "chip";
     chip.setAttribute("role", "button");

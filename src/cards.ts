@@ -76,7 +76,21 @@ const TEXT = {
     time: "提醒时间",
     timeSub: "临近还款和还款当天，不出账日",
     ahead: "提前提醒",
-    aheadSub: "还款日前几天再提醒一次，0 是不提前",
+    aheadSub: "大于 0 时只在这一天提醒，0 是不提醒",
+    addCard: "信用卡",
+    addDebt: "债务",
+    debtName: "名字",
+    debtNamePlaceholder: "如：张三",
+    debtWay: "哪一种",
+    debtIn: "我欠的",
+    debtOut: "借出的",
+    debtDate: "日期",
+    debtAmount: "金额",
+    debtPay: "还款日",
+    debtCollect: "收款日",
+    yuan: "元",
+    billLine: (statement: number, payment: number) => `出账日：${statement}日  还款日：${payment}日`,
+    debtLine: (kind: string, date: string, amount: string) => `${kind}：${date}  ${amount}`,
     days: "天",
     hour: "时",
     minute: "分",
@@ -114,6 +128,8 @@ const TEXT = {
     picksSub: "日历里是每月重复的事项，文件夹叫「信用卡还款」",
     folder: "信用卡还款",
     payTitle: (name: string) => `${name}还款`,
+    debtTitle: (name: string, way: string, amount: string) => `${name}${way} ${amount}`,
+    monthDay: (date: string) => { const [, month, day] = date.split("-"); return `${Number(month)}月${Number(day)}日`; },
     noneSoon: "这几天没有要还的卡",
   },
   en: {
@@ -151,7 +167,21 @@ const TEXT = {
     time: "Reminder time",
     timeSub: "Ahead of payment and on the payment day, not on the statement day",
     ahead: "Remind ahead",
-    aheadSub: "How many days before the payment day, 0 for none",
+    aheadSub: "Only that day when above 0; 0 means no reminder",
+    addCard: "Card",
+    addDebt: "Debt",
+    debtName: "Name",
+    debtNamePlaceholder: "For example, Alex",
+    debtWay: "Which",
+    debtIn: "I owe",
+    debtOut: "Owed to me",
+    debtDate: "Date",
+    debtAmount: "Amount",
+    debtPay: "Pay on",
+    debtCollect: "Collect on",
+    yuan: "",
+    billLine: (statement: number, payment: number) => `Statement: ${statement}  Due: ${payment}`,
+    debtLine: (kind: string, date: string, amount: string) => `${kind}: ${date}  ${amount}`,
     days: "days",
     hour: "Hour",
     minute: "Minute",
@@ -189,6 +219,8 @@ const TEXT = {
     picksSub: "The calendar gets a repeating task for each card, in the folder “Card payments”",
     folder: "Card payments",
     payTitle: (name: string) => `${name} payment`,
+    debtTitle: (name: string, way: string, amount: string) => `${name} ${way} ${amount}`,
+    monthDay: (date: string) => date,
     noneSoon: "Nothing due in this window",
   },
 };
@@ -234,16 +266,61 @@ export function settingsOf(value: unknown): Settings {
   return { hour: one("hour"), minute: one("minute"), ahead: one("ahead"), within: one("within"), sort, reverse: given.reverse === true, folder };
 }
 
-export const state = { cards: [] as Card[], settings: settingsOf(undefined) };
+/** Money owed once, on one date. `in` is money to pay; `out` is money to collect. */
+export type Debt = {
+  id: string;
+  name: string;
+  way: "in" | "out";
+  date: string;
+  amount: number;
+  note: string;
+  paid?: string;
+  order?: number;
+  showNext?: boolean;
+  showCalendar?: boolean;
+};
 
-/** Reads the cards and the reminder time. Each card is its own key, so two devices adding one do not overwrite each other. */
+const isDate = (value: Json | undefined): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+export function debtOf(value: Json | undefined): Debt | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.name !== "string" || !isDate(value.date)) return;
+  if (typeof value.amount !== "number" || !Number.isFinite(value.amount) || value.amount < 0) return;
+  const way = value.way === "out" ? "out" : "in";
+  const paid = isDate(value.paid) ? value.paid : undefined;
+  const order = typeof value.order === "number" && Number.isInteger(value.order) ? value.order : undefined;
+  const showNext = typeof value.showNext === "boolean" ? value.showNext : undefined;
+  const showCalendar = typeof value.showCalendar === "boolean" ? value.showCalendar : undefined;
+  return { id: value.id, name: value.name, way, date: value.date, amount: value.amount, note: typeof value.note === "string" ? value.note : "", paid, order, showNext, showCalendar };
+}
+
+export function debtJson(debt: Debt): Debt {
+  const next: Debt = { id: debt.id, name: debt.name, way: debt.way, date: debt.date, amount: debt.amount, note: debt.note };
+  if (debt.paid) next.paid = debt.paid;
+  if (typeof debt.order === "number") next.order = debt.order;
+  if (debt.showNext === false) next.showNext = false;
+  if (debt.showCalendar === false) next.showCalendar = false;
+  return next;
+}
+
+export const debtSettled = (debt: Debt) => debt.paid === debt.date;
+export const debtShowsNext = (debt: Debt) => debt.showNext !== false;
+export const debtShowsCalendar = (debt: Debt) => debt.showCalendar !== false;
+
+export const state = { cards: [] as Card[], debts: [] as Debt[], settings: settingsOf(undefined) };
+
+/** Reads the cards, the debts and the reminder time. Each one is its own key. */
 export async function load() {
-  const keys = (await nt.storage.keys()).filter((key) => key.startsWith("card:"));
-  const cards = (await Promise.all(keys.map((key) => nt.storage.get(key)))).flatMap((value) => {
+  const keys = await nt.storage.keys();
+  const cards = (await Promise.all(keys.filter((key) => key.startsWith("card:")).map((key) => nt.storage.get(key)))).flatMap((value) => {
     const card = cardOf(value);
     return card ? [card] : [];
   });
+  const debts = (await Promise.all(keys.filter((key) => key.startsWith("debt:")).map((key) => nt.storage.get(key)))).flatMap((value) => {
+    const debt = debtOf(value);
+    return debt ? [debt] : [];
+  });
   state.cards = cards.sort((a, b) => a.name.localeCompare(b.name, nt.context.language));
+  state.debts = debts.sort((a, b) => a.name.localeCompare(b.name, nt.context.language));
   state.settings = settingsOf(await nt.storage.get("settings"));
 }
 
@@ -353,26 +430,32 @@ const shift = (date: string, days: number) => {
   return dateOf(next.getFullYear(), next.getMonth() + 1, next.getDate());
 };
 
-/** One reminder. With advance days, that day only; with 0, the payment day at the chosen time.
- * Never the statement day. A card already paid has none until its next payment date. */
+/** A reminder only when advance days are set, and only on that day. Nothing on the statement day or the payment day. */
 export function reminders(card: Card, now = Date.now()) {
   const t = say();
   const when = new Date();
-  if (settled(card, when)) return [];
-  const pay = paymentDate(card, when);
   const ahead = state.settings.ahead;
-  const item = ahead > 0
-    ? { id: `${card.id}:soon`, at: at(shift(pay, ahead)), title: t.soonTitle, body: t.soonBody(card.name, ahead) }
-    : { id: `${card.id}:due`, at: at(pay), title: t.dueTitle, body: t.dueBody(card.name) };
+  if (ahead <= 0 || settled(card, when)) return [];
+  const pay = paymentDate(card, when);
+  const item = { id: `${card.id}:soon`, at: at(shift(pay, ahead)), title: t.soonTitle, body: t.soonBody(card.name, ahead) };
   return item.at > now ? [item] : [];
 }
 
-/** How urgent a payment is, for the days text and the bar. */
+/** The same single reminder for a debt, on its one date. */
+export function debtReminders(debt: Debt, now = Date.now()) {
+  const t = say();
+  const ahead = state.settings.ahead;
+  if (ahead <= 0 || debtSettled(debt)) return [];
+  const item = { id: `${debt.id}:soon`, at: at(shift(debt.date, ahead)), title: t.soonTitle, body: t.soonBody(debt.name, ahead) };
+  return item.at > now ? [item] : [];
+}
+
+/** Days left: theme colour above 7, then the three given colours down to the payment day. */
 export function tone(left: number) {
-  if (left < 0) return "tone-late";
-  if (left <= 3) return "tone-close";
-  if (left <= 7) return "tone-near";
-  return "tone-ok";
+  if (left <= 0) return "tone-due";
+  if (left <= 3) return "tone-soon";
+  if (left <= 7) return "tone-week";
+  return "";
 }
 
 async function notify(run: () => Promise<void>) {
@@ -423,6 +506,19 @@ export async function schedule(cards: Card[]) {
       if (notified.has(id)) continue;
       await notify(() => nt.notify.cancel(id));
       notified.set(id, "");
+      changed = true;
+    }
+  }
+  for (const debt of state.debts) {
+    const wanted = new Map(debtReminders(debt).map((item) => [item.id, item]));
+    for (const kind of ["soon", "due"]) {
+      const id = `${debt.id}:${kind}`;
+      const item = wanted.get(id);
+      const signature = item ? `${item.at}|${item.title}|${item.body}` : "";
+      if (notified.get(id) === signature) continue;
+      if (!item) await notify(() => nt.notify.cancel(id));
+      else await notify(() => nt.notify.schedule(item));
+      notified.set(id, signature);
       changed = true;
     }
   }
@@ -514,6 +610,55 @@ function plan(card: Card, task: ListedTask | undefined, taskId: string | undefin
   return effect;
 }
 
+/** One task for a debt, on its date, without a repeat. Completing it marks the debt settled. */
+function planDebt(debt: Debt, task: ListedTask | undefined, taskId: string | undefined, marked: Json | undefined, home: string): Plan {
+  const t = say();
+  const title = t.debtTitle(debt.name, debt.way === "in" ? t.debtIn : t.debtOut, money(debt.amount));
+  const effect: Plan = { ops: [] };
+  if (!debtShowsCalendar(debt)) {
+    if (task) effect.ops.push({ op: "task.delete", id: task.id });
+    if (taskId) effect.unlink = true;
+    return effect;
+  }
+  const due = debt.date;
+  const start = shift(due, debtShowsNext(debt) ? state.settings.within : 0);
+  const dueValue = { date: due };
+  if (!task) {
+    if (taskId) return effect;
+    const id = nt.id();
+    effect.ops.push({ op: "task.create", id, title, folder_id: home, description: debt.note, start, due: dueValue });
+    effect.link = id;
+    return effect;
+  }
+  if (task.id !== taskId) effect.link = task.id;
+  const ended = task.status === "done" || task.status === "dropped";
+  const remembered = marked === due;
+  if (debtSettled(debt)) {
+    if (!ended && !remembered) {
+      effect.ops.push({ op: "task.update", id: task.id, done: true, today: today() });
+      effect.mark = due;
+    }
+  } else if (remembered) {
+    if (ended) effect.ops.push({ op: "task.update", id: task.id, done: false });
+    effect.unmark = true;
+  } else if (ended) {
+    effect.paid = due;
+    effect.mark = due;
+    return effect;
+  } else if (task.due?.repeat || task.due?.date.slice(0, 10) !== due || (task.start ?? "").slice(0, 10) !== start) {
+    effect.ops.push({ op: "task.update", id: task.id, due: dueValue, start });
+  }
+  if (task.title !== title || task.folder_id !== home || (task.description ?? "") !== debt.note) {
+    effect.ops.push({ op: "task.update", id: task.id, title, folder_id: home, description: debt.note });
+  }
+  return effect;
+}
+
+export function money(amount: number) {
+  const text = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
+  return say().yuan ? `${text} ${say().yuan}` : text;
+}
+
 let tail: Promise<void> = Promise.resolve();
 
 function enqueue(run: () => Promise<void>) {
@@ -532,6 +677,28 @@ export function syncCard(card: Card) {
   return enqueue(() => syncCards(card.id));
 }
 
+/** Syncs one debt's task only. */
+export function syncDebt(debt: Debt) {
+  return enqueue(() => syncCards(debt.id));
+}
+
+/** Cards and debts that belong on Next, soonest first. */
+export function soonItems(now = new Date()) {
+  const within = state.settings.within;
+  const items: { id: string; name: string; left: number }[] = [];
+  for (const card of state.cards) {
+    if (!showsNext(card) || settled(card, now)) continue;
+    const left = daysUntil(paymentDate(card, now), now);
+    if (left <= within) items.push({ id: card.id, name: card.name, left });
+  }
+  for (const debt of state.debts) {
+    if (!debtShowsNext(debt) || debtSettled(debt)) continue;
+    const left = daysUntil(debt.date, now);
+    if (left <= within) items.push({ id: debt.id, name: debt.name, left });
+  }
+  return items.sort((a, b) => a.left - b.left || a.name.localeCompare(b.name, nt.context.language));
+}
+
 async function syncCards(only?: string) {
   try {
     const { tasks, folders } = await nt.data();
@@ -546,9 +713,11 @@ async function syncCards(only?: string) {
     }
     const home = folder;
     const inFolder = tasks.filter((item) => item.folder_id === home);
-    const cards = only ? state.cards.filter((card) => card.id === only) : state.cards;
+    const cards = only && !state.cards.some((card) => card.id === only) ? [] : only ? state.cards.filter((card) => card.id === only) : state.cards;
+    const debts = only && !state.debts.some((debt) => debt.id === only) ? [] : only ? state.debts.filter((debt) => debt.id === only) : state.debts;
     const pending: PluginOp[] = [];
     const after: { card: Card; plan: Plan }[] = [];
+    const debtAfter: { debt: Debt; plan: Plan }[] = [];
     for (const card of cards) {
       const linked = await nt.storage.get(linkKey(card.id));
       const taskId = typeof linked === "string" ? linked : undefined;
@@ -561,6 +730,18 @@ async function syncCards(only?: string) {
       pending.push(...next.ops);
       after.push({ card, plan: next });
     }
+    for (const debt of debts) {
+      const linked = await nt.storage.get(linkKey(debt.id));
+      const taskId = typeof linked === "string" ? linked : undefined;
+      const title = say().debtTitle(debt.name, debt.way === "in" ? say().debtIn : say().debtOut, money(debt.amount));
+      const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
+      const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
+      pending.push(...sameName.filter((item) => item !== task).map((item) => ({ op: "task.delete" as const, id: item.id })));
+      const marked = await nt.storage.get(markedKey(debt.id));
+      const next = planDebt(debt, task, taskId, marked, home);
+      pending.push(...next.ops);
+      debtAfter.push({ debt, plan: next });
+    }
     const finished = pending.some((op) => op.op === "task.update" && op.done === true);
     if (pending.length) await nt.apply(pending);
     for (const { card, plan: next } of after) {
@@ -569,6 +750,13 @@ async function syncCards(only?: string) {
       if (next.paid) await nt.storage.set(`card:${card.id}`, cardJson({ ...card, paid: next.paid }));
       if (next.mark) await nt.storage.set(markedKey(card.id), next.mark);
       if (next.unmark) await nt.storage.remove(markedKey(card.id));
+    }
+    for (const { debt, plan: next } of debtAfter) {
+      if (next.unlink) await nt.storage.remove(linkKey(debt.id));
+      if (next.link) await nt.storage.set(linkKey(debt.id), next.link);
+      if (next.paid) await nt.storage.set(`debt:${debt.id}`, debtJson({ ...debt, paid: next.paid }));
+      if (next.mark) await nt.storage.set(markedKey(debt.id), next.mark);
+      if (next.unmark) await nt.storage.remove(markedKey(debt.id));
     }
     if (finished || after.some((item) => item.plan.paid)) await parkFinished(only, home);
   } catch {
@@ -598,7 +786,7 @@ async function parkFinished(only: string | undefined, home: string) {
 }
 
 /** Removes the calendar task of a card that is itself being deleted. */
-export async function dropCalendar(card: Card) {
+export async function dropCalendar(card: { id: string }) {
   const linked = await nt.storage.get(linkKey(card.id));
   if (typeof linked === "string") {
     await nt.apply([{ op: "task.delete", id: linked }]);
