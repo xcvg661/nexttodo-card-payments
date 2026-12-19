@@ -1,8 +1,9 @@
 import "./style.css";
-import { arrange, cardJson, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar } from "./cards";
+import { arrange, cardJson, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
+let openSwipe: string | undefined;
 
 function field(label: string, control: HTMLElement) {
   const row = document.createElement("label");
@@ -67,6 +68,9 @@ function form(card: Card | undefined, done: () => void) {
   const statement = days(card?.statement ?? 1);
   const payment = days(card?.payment ?? 20);
   const due = daysOf([["same", t.dueSame], ["next", t.dueNext]], card ? dueMonth(card) : "same");
+  const dueHint = document.createElement("span");
+  dueHint.className = "note";
+  dueHint.textContent = t.dueHint;
   const note = input(card?.note ?? "", t.notePlaceholder);
   const actions = document.createElement("div");
   actions.className = "actions";
@@ -98,7 +102,9 @@ function form(card: Card | undefined, done: () => void) {
   const sheet = document.createElement("form");
   sheet.className = "sheet";
   sheet.addEventListener("submit", (event) => event.preventDefault());
-  sheet.append(field(t.name, name), field(t.statement, statement.select), field(t.payment, payment.select), field(t.dueMonth, due), field(t.note, note), actions);
+  const dueField = field(t.dueMonth, due);
+  dueField.append(dueHint);
+  sheet.append(field(t.name, name), field(t.statement, statement.select), field(t.payment, payment.select), dueField, field(t.note, note), actions);
   return sheet;
 }
 
@@ -106,7 +112,7 @@ async function save(card: Card) {
   try {
     await nt.storage.set(`card:${card.id}`, cardJson(card));
     await schedule([card]);
-    synced = false;
+    await syncCard(card);
     await refresh();
     await nt.ui.toast(say().saved);
   } catch (error) {
@@ -121,7 +127,7 @@ async function markPaid(card: Card) {
   try {
     await nt.storage.set(`card:${card.id}`, cardJson(next));
     await schedule([next]);
-    await syncCalendar();
+    await syncCard(next);
     await refresh();
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
@@ -139,16 +145,23 @@ async function remove(card: Card) {
 
 async function chooseSort(at: HTMLElement) {
   const t = say();
+  const current = state.settings.sort === "manual" ? "manual" : state.settings.reverse ? "later" : "soon";
   const chosen = await nt.ui.choose(
     [
       { value: "manual", label: t.sortManual },
-      { value: "due", label: t.sortDue },
+      { value: "soon", label: t.sortSoon },
+      { value: "later", label: t.sortLater },
     ],
-    { at, value: state.settings.sort },
+    { at, value: current },
   );
-  if (chosen !== "manual" && chosen !== "due" || chosen === state.settings.sort) return;
-  state.settings = { ...state.settings, sort: chosen };
-  sorting = false;
+  if (chosen !== "manual" && chosen !== "soon" && chosen !== "later") return;
+  sorting = chosen === "manual";
+  openSwipe = undefined;
+  if (chosen === current) {
+    draw();
+    return;
+  }
+  state.settings = { ...state.settings, sort: chosen === "manual" ? "manual" : "due", reverse: chosen === "later" };
   await saveSettings();
 }
 
@@ -162,8 +175,8 @@ async function move(card: Card, step: -1 | 1) {
   const here = ranked[at]!;
   const there = ranked[at + step]!;
   [here.order, there.order] = [there.order, here.order];
-  await nt.storage.set(`card:${here.id}`, here);
-  await nt.storage.set(`card:${there.id}`, there);
+  await nt.storage.set(`card:${here.id}`, cardJson(here));
+  await nt.storage.set(`card:${there.id}`, cardJson(there));
   await refresh();
 }
 
@@ -186,7 +199,16 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   when.textContent = paid ? t.settled : left === 0 ? t.today : left === 1 ? t.tomorrow : left > 1 ? t.left(left) : t.overdue(-left);
   const meta = document.createElement("p");
   meta.className = "meta";
-  meta.textContent = `${t.statementShort} ${card.statement} · ${t.paymentShort} ${card.payment} · ${dueMonth(card) === "next" ? t.dueNextShort : t.dueSameShort}${card.note ? ` · ${card.note}` : ""}`;
+  const bill = document.createElement("span");
+  bill.textContent = t.metaBill(card.statement);
+  const pay = document.createElement("span");
+  pay.textContent = dueMonth(card) === "next" ? t.metaPayNext(card.payment) : t.metaPaySame(card.payment);
+  meta.append(bill, pay);
+  if (card.note) {
+    const extra = document.createElement("span");
+    extra.textContent = card.note;
+    meta.append(extra);
+  }
   const text = document.createElement("div");
   text.className = "text";
   text.append(heading);
@@ -207,19 +229,81 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
     if (!place.up) up.setAttribute("disabled", "");
     if (!place.down) down.setAttribute("disabled", "");
     actions.append(up, down);
-  } else {
-    actions.append(
-      button(paid ? t.undo : t.settled, "text", () => void markPaid(card)),
-      button(t.edit, "text", () => {
-        sorting = false;
-        draw(card.id);
-      }),
-    );
-  }
+  } else actions.append(button(paid ? t.undo : t.settled, "text", () => void markPaid(card)));
   article.append(top, meta, track);
   if (open) article.append(form(card, () => draw()));
   else article.append(actions);
-  return article;
+  if (open) return article;
+  return swipe(card, article);
+}
+
+const REVEAL = 76;
+
+/** Slide the card left to uncover Edit. A vertical move keeps scrolling the page. */
+function swipe(card: Card, article: HTMLElement) {
+  const shell = document.createElement("div");
+  shell.className = "swipe";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "reveal";
+  edit.textContent = say().edit;
+  edit.addEventListener("click", () => {
+    openSwipe = undefined;
+    sorting = false;
+    draw(card.id);
+  });
+  shell.append(edit, article);
+  const opened = () => openSwipe === card.id;
+  if (opened()) article.style.transform = `translateX(${-REVEAL}px)`;
+  let startX = 0;
+  let startY = 0;
+  let origin = 0;
+  let axis = "";
+  let dragging = false;
+  const place = (x: number) => {
+    article.style.transform = x ? `translateX(${x}px)` : "";
+  };
+  article.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest("button, nt-button, input, textarea, nt-select, a")) return;
+    startX = event.clientX;
+    startY = event.clientY;
+    origin = opened() ? -REVEAL : 0;
+    axis = "";
+    dragging = true;
+  });
+  article.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (!axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      if (axis === "y") {
+        dragging = false;
+        return;
+      }
+      article.classList.add("dragging");
+      article.setPointerCapture(event.pointerId);
+    }
+    place(Math.max(-REVEAL, Math.min(0, origin + dx)));
+  });
+  const end = (event: PointerEvent) => {
+    if (!dragging || axis !== "x") {
+      dragging = false;
+      return;
+    }
+    dragging = false;
+    article.classList.remove("dragging");
+    const stay = origin + event.clientX - startX < -REVEAL / 2;
+    if (stay) openSwipe = card.id;
+    else if (openSwipe === card.id) openSwipe = undefined;
+    place(stay ? -REVEAL : 0);
+  };
+  article.addEventListener("pointerup", end);
+  article.addEventListener("pointercancel", end);
+  return shell;
 }
 
 function draw(editing?: string) {
@@ -240,40 +324,30 @@ function draw(editing?: string) {
     list.append(empty);
   } else list.append(...cards.map((card) => wallet(card, card.id === editing, { up: card.id !== open[0]?.id, down: card.id !== open.at(-1)?.id })));
   if (editing === "new") list.append(form(undefined, () => draw()));
+  const head = document.createElement("div");
+  head.className = "head";
+  if (cards.length > 1) {
+    const sort = document.createElement("button");
+    sort.type = "button";
+    sort.className = "sort-btn";
+    sort.setAttribute("aria-label", t.sort);
+    sort.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M7 12h10M11 18h2"/></svg>';
+    sort.addEventListener("click", () => void chooseSort(sort));
+    head.append(sort);
+  }
   const bar = document.createElement("div");
   bar.className = "bar";
-  if (cards.length > 1 && editing !== "new") {
-    const mode = button(state.settings.sort === "due" ? t.sortDue : t.sortManual, "text", () => void chooseSort(mode));
-    mode.className = "sort";
-    bar.append(mode);
-    if (state.settings.sort === "manual") {
-      const sort = button(sorting ? t.sortDone : t.sort, "text", () => {
-        sorting = !sorting;
-        draw();
-      });
-      sort.className = "sort";
-      bar.append(sort);
-    } else {
-      const reverse = button(state.settings.reverse ? t.sortReverse : t.sortForward, "text", () => {
-        state.settings = { ...state.settings, reverse: !state.settings.reverse };
-        void saveSettings();
-      });
-      reverse.className = "sort";
-      bar.append(reverse);
-    }
-  }
   const add = button(t.add, undefined, () => {
     sorting = false;
+    openSwipe = undefined;
     draw("new");
   });
   add.className = "add";
   if (editing !== "new") bar.append(add);
-  if (sorting && state.settings.sort === "manual") {
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    hint.textContent = t.sortHint;
-    app.replaceChildren(hint, list, bar);
-  } else app.replaceChildren(list, bar);
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = t.sortHint;
+  app.replaceChildren(...(cards.length > 1 ? [head] : []), ...(sorting && state.settings.sort === "manual" ? [hint] : []), list, bar);
 }
 
 let midnight = 0;

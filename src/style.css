@@ -87,13 +87,24 @@ h2 {
 .paid .when { color: var(--nt-text-variant); }
 
 .meta {
+  display: flex;
+  gap: 8px;
   overflow: hidden;
   margin-top: 6px;
   padding-left: 46px;
   color: var(--nt-text-variant);
   font-size: .75em;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.meta span {
+  flex: none;
+}
+
+.meta span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .track {
@@ -136,6 +147,10 @@ h2 {
   font-size: .8125em;
 }
 
+.field .note {
+  font-size: .75em;
+}
+
 .field input,
 .field nt-select {
   width: 100%;
@@ -163,4 +178,55 @@ h2 {
   margin: 0 2px 10px;
   color: var(--nt-text-variant);
   font-size: .8125em;
+}
+
+.head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.sort-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--nt-outline-variant);
+  border-radius: 50%;
+  background: var(--nt-group);
+  color: var(--nt-text-variant);
+  box-shadow: var(--nt-card-edge, none);
+}
+
+.sort-btn svg {
+  stroke-width: var(--nt-icon-stroke, 2);
+}
+
+.swipe {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--nt-radius, 16px);
+}
+
+.reveal {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 76px;
+  border: 0;
+  background: var(--nt-primary);
+  color: var(--nt-on-primary);
+  font: inherit;
+  font-size: .875em;
+}
+
+.swipe .card {
+  position: relative;
+  z-index: 1;
+  touch-action: pan-y;
+  transition: transform .18s ease;
+}
+
+.swipe .card.dragging {
+  transition: none;
 }

@@ -60,7 +60,11 @@ const TEXT = {
     statementShort: "账单",
     paymentShort: "还款",
     dueSameShort: "当月",
-    dueNextShort: "下月",
+    dueNextShort: "下个月",
+    metaBill: (day: number) => `每月 ${day} 日出账`,
+    metaPaySame: (day: number) => `当月 ${day} 日还款`,
+    metaPayNext: (day: number) => `下个月 ${day} 日还款`,
+    dueHint: "还款日若在出账日的下一个月，选「下个月还款」",
     today: "今天还款",
     tomorrow: "明天还款",
     left: (n: number) => `还剩 ${n} 天`,
@@ -93,13 +97,15 @@ const TEXT = {
     down: "下移",
     sortHint: "未还款的可以调整顺序，已还完的仍排在最后",
     sortMode: "排序方式",
-    sortManual: "手动排序",
-    sortDue: "按还款天数",
+    sortManual: "自定义排序",
+    sortDue: "按还款日",
+    sortSoon: "近的在前",
+    sortLater: "远的在前",
     sortReverse: "倒序",
     sortForward: "正序",
-    dueMonth: "还款在",
-    dueSame: "出账当月",
-    dueNext: "出账下月",
+    dueMonth: "哪个月还款",
+    dueSame: "当月还款",
+    dueNext: "下个月还款",
     within: "接下来提前显示",
     withinSub: "还剩这么多天，或已经过了还款日，才出现",
     calendar: "日历",
@@ -129,7 +135,11 @@ const TEXT = {
     statementShort: "Stmt",
     paymentShort: "Due",
     dueSameShort: "same",
-    dueNextShort: "next",
+    dueNextShort: "next month",
+    metaBill: (day: number) => `Statement on the ${day}`,
+    metaPaySame: (day: number) => `Pay on the ${day}, same month`,
+    metaPayNext: (day: number) => `Pay on the ${day}, next month`,
+    dueHint: "Choose “Next month” when the payment day is in the month after the statement",
     today: "Due today",
     tomorrow: "Due tomorrow",
     left: (n: number) => (n === 1 ? "1 day left" : `${n} days left`),
@@ -162,13 +172,15 @@ const TEXT = {
     down: "Down",
     sortHint: "Reorder the cards that are not paid. Paid ones stay at the end",
     sortMode: "Order",
-    sortManual: "Manual",
-    sortDue: "Days until payment",
+    sortManual: "Custom order",
+    sortDue: "By payment day",
+    sortSoon: "Soonest first",
+    sortLater: "Latest first",
     sortReverse: "Descending",
     sortForward: "Ascending",
-    dueMonth: "Pay in",
-    dueSame: "Statement month",
-    dueNext: "Month after",
+    dueMonth: "Which month",
+    dueSame: "Same month",
+    dueNext: "Next month",
     within: "Show on Next",
     withinSub: "Only once this many days are left, or the payment day has passed",
     calendar: "Calendar",
@@ -408,162 +420,135 @@ export async function schedule(cards: Card[]) {
 }
 
 const linkKey = (id: string) => `link:${id}`;
-const sameDate = (left?: string | null, right?: string) => (left ?? "").slice(0, 10) === (right ?? "");
+const markedKey = (id: string) => `marked:${id}`;
+type ListedTask = Awaited<ReturnType<typeof nt.data>>["tasks"][number];
 
 /** The day a calendar task may enter Next: `within` days before the payment, or the payment day itself. */
 export function appearOn(card: Card, now = new Date()) {
   return shift(paymentDate(card, now), showsNext(card) ? state.settings.within : 0);
 }
 
-let syncing: Promise<void> | undefined;
+type Plan = {
+  ops: PluginOp[];
+  paid?: string;
+  mark?: string;
+  unmark?: boolean;
+  link?: string;
+  unlink?: boolean;
+};
 
-/** Keeps one repeating task per card that should be on the calendar. Does nothing when the task already matches. */
-export function syncCalendar() {
-  syncing ??= syncCalendarOnce().finally(() => {
-    syncing = undefined;
-  });
-  return syncing;
-}
-
-async function syncCalendarOnce() {
-  const { tasks, folders } = await nt.data();
-  let folder = state.settings.folder;
-  const named = folders.find((item) => item.name === say().folder && item.parent_id === null);
-  const folderOk = folder !== undefined && folders.some((item) => item.id === folder);
-  if (!folderOk) {
-    folder = named?.id ?? nt.id();
-    if (!named) await nt.apply([{ op: "folder.create", id: folder, name: say().folder }]);
-    const stored = settingsOf(await nt.storage.get("settings"));
-    state.settings = { ...stored, folder };
-    await saveSettings();
-  }
-  const home = folder;
-  const inFolder = tasks.filter((item) => item.folder_id === home);
-  const pending: PluginOp[] = [];
-  const marks: [string, string][] = [];
-  const links: [string, string][] = [];
-  const unlinks: string[] = [];
-  for (const card of state.cards) {
-    const linked = await nt.storage.get(linkKey(card.id));
-    const taskId = typeof linked === "string" ? linked : undefined;
-    const title = say().payTitle(card.name);
-    const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
-    const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
-    const extras = sameName.filter((item) => item !== task);
-    pending.push(...extras.map((item) => ({ op: "task.delete" as const, id: item.id })));
-    if (!showsCalendar(card)) {
-      if (task) pending.push({ op: "task.delete", id: task.id });
-      if (taskId) unlinks.push(linkKey(card.id));
-      continue;
-    }
-    const due = paymentDate(card);
-    const start = appearOn(card);
-    const wanted = { date: due, repeat: { every: 1, unit: "month" as const, from: "due" as const, days: [card.payment] } };
-    const sameDay = (left?: string | null, right?: string) => (left ?? "").slice(0, 10) === (right ?? "");
-    if (!task) {
-      if (taskId) continue;
-      const id = nt.id();
-      pending.push({ op: "task.create", id, title, folder_id: home, description: card.note, start, due: wanted });
-      links.push([linkKey(card.id), id]);
-      continue;
-    }
-    if (task.id !== taskId) links.push([linkKey(card.id), task.id]);
-    const paid = settled(card);
-    const markedKey = `marked:${card.id}`;
-    const marked = await nt.storage.get(markedKey);
-    if (!paid && task.due && task.due.date > due && marked !== due) {
-      await nt.storage.set(`card:${card.id}`, cardJson({ ...card, paid: due }));
-      continue;
-    }
-    const ops: PluginOp[] = [];
-    if (task.title !== title || task.folder_id !== home || (task.description ?? "") !== card.note) {
-      ops.push({ op: "task.update", id: task.id, title, folder_id: home, description: card.note });
-    }
-    let markPaid = false;
-    if (paid) {
-      if (task.due?.date === due && marked !== due) {
-        ops.push({ op: "task.update", id: task.id, done: true, today: today() });
-        markPaid = true;
-      }
-    } else if (task.due?.repeat?.days?.[0] !== card.payment || task.status === "done") {
-      ops.push(task.status === "done" ? { op: "task.update", id: task.id, due: wanted, start, done: false } : { op: "task.update", id: task.id, due: wanted, start });
-      if (marked === due) await nt.storage.remove(markedKey);
-    } else if (!sameDay(task.start, start)) {
-      ops.push({ op: "task.update", id: task.id, start });
-    }
-    pending.push(...ops);
-    if (markPaid) marks.push([markedKey, due]);
-  }
-  if (pending.length) await nt.apply(pending);
-  for (const key of unlinks) await nt.storage.remove(key);
-  for (const [key, value] of links) await nt.storage.set(key, value);
-  for (const [key, value] of marks) await nt.storage.set(key, value);
-}
-
-/** Syncs one card's calendar task only. Used when a single card's switches change. */
-export async function syncCard(card: Card) {
-  const { tasks, folders } = await nt.data();
-  let folder = state.settings.folder;
-  const named = folders.find((item) => item.name === say().folder && item.parent_id === null);
-  if (folder === undefined || !folders.some((item) => item.id === folder)) {
-    folder = named?.id ?? nt.id();
-    if (!named) await nt.apply([{ op: "folder.create", id: folder, name: say().folder }]);
-    const stored = settingsOf(await nt.storage.get("settings"));
-    state.settings = { ...stored, folder };
-    await saveSettings();
-  }
-  const home = folder;
-  const linked = await nt.storage.get(linkKey(card.id));
-  const taskId = typeof linked === "string" ? linked : undefined;
+/** What one card's calendar task should become. Completing a task in NextTodo marks the card paid.
+ * A card already paid completes only the occurrence still open, and never the next month. */
+function plan(card: Card, task: ListedTask | undefined, taskId: string | undefined, marked: Json | undefined, home: string): Plan {
   const title = say().payTitle(card.name);
-  const inFolder = tasks.filter((item) => item.folder_id === home);
-  const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
-  const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
-  const extras = sameName.filter((item) => item !== task);
-  if (extras.length) await nt.apply(extras.map((item) => ({ op: "task.delete" as const, id: item.id })));
-
+  const effect: Plan = { ops: [] };
   if (!showsCalendar(card)) {
-    if (task) await nt.apply([{ op: "task.delete", id: task.id }]);
-    if (taskId) await nt.storage.remove(linkKey(card.id));
-    return;
+    if (task) effect.ops.push({ op: "task.delete", id: task.id });
+    if (taskId) effect.unlink = true;
+    return effect;
   }
   const due = paymentDate(card);
   const start = appearOn(card);
-  const wanted = { date: due, repeat: { every: 1, unit: "month" as const, from: "due" as const, days: [card.payment] } };
+  const dueValue = { date: due, repeat: { every: 1, unit: "month" as const, from: "due" as const, days: [card.payment] } };
   if (!task) {
-    if (taskId) await nt.storage.remove(linkKey(card.id));
+    if (taskId) return effect;
     const id = nt.id();
-    await nt.apply([{ op: "task.create", id, title, folder_id: home, description: card.note, start, due: wanted }]);
-    await nt.storage.set(linkKey(card.id), id);
-    return;
+    effect.ops.push({ op: "task.create", id, title, folder_id: home, description: card.note, start, due: dueValue });
+    effect.link = id;
+    return effect;
   }
-  if (task.id !== taskId) await nt.storage.set(linkKey(card.id), task.id);
-
-  const paid = settled(card);
-  const markedKey = `marked:${card.id}`;
-  const marked = await nt.storage.get(markedKey);
-  if (!paid && task.due && task.due.date > due && marked !== due) {
-    await nt.storage.set(`card:${card.id}`, cardJson({ ...card, paid: due }));
-    return;
+  if (task.id !== taskId) effect.link = task.id;
+  const taskDue = task.due?.date.slice(0, 10);
+  const ended = task.status === "done" || task.status === "dropped";
+  const remembered = marked === due;
+  if (settled(card)) {
+    if (!ended && taskDue === due && !remembered && task.due) {
+      effect.ops.push({
+        op: "task.update",
+        id: task.id,
+        done: true,
+        today: today(),
+        occurrence: { due: task.due.date, completions: task.completions?.count ?? 0 },
+      });
+      effect.mark = due;
+    } else if (!remembered && (ended || (taskDue !== undefined && taskDue > due))) effect.mark = due;
+  } else if (remembered) {
+    if (ended) effect.ops.push({ op: "task.update", id: task.id, done: false });
+    else if (taskDue !== due) effect.ops.push({ op: "task.update", id: task.id, due: dueValue, start });
+    effect.unmark = true;
+  } else if (ended || (taskDue !== undefined && taskDue > due)) {
+    effect.paid = due;
+    effect.mark = due;
+    return effect;
+  } else if (task.due?.repeat?.unit === "month" && task.due.repeat.days?.[0] !== card.payment) {
+    effect.ops.push({ op: "task.update", id: task.id, due: dueValue, start });
+  } else if ((task.start ?? "").slice(0, 10) !== start) {
+    effect.ops.push({ op: "task.update", id: task.id, start });
   }
-  const ops: PluginOp[] = [];
   if (task.title !== title || task.folder_id !== home || (task.description ?? "") !== card.note) {
-    ops.push({ op: "task.update", id: task.id, title, folder_id: home, description: card.note });
+    effect.ops.push({ op: "task.update", id: task.id, title, folder_id: home, description: card.note });
   }
-  let markPaid = false;
-  if (paid) {
-    if (task.due?.date === due && marked !== due) {
-      ops.push({ op: "task.update", id: task.id, done: true, today: today() });
-      markPaid = true;
+  return effect;
+}
+
+let tail: Promise<void> = Promise.resolve();
+
+function enqueue(run: () => Promise<void>) {
+  const job = tail.then(run, run);
+  tail = job.then(() => undefined, () => undefined);
+  return job;
+}
+
+/** Keeps one repeating task per card that should be on the calendar. A failure leaves the page usable. */
+export function syncCalendar() {
+  return enqueue(() => syncCards());
+}
+
+/** Syncs one card's calendar task only. Used when that card, and nothing else, changed. */
+export function syncCard(card: Card) {
+  return enqueue(() => syncCards(card.id));
+}
+
+async function syncCards(only?: string) {
+  try {
+    const { tasks, folders } = await nt.data();
+    let folder = state.settings.folder;
+    const named = folders.find((item) => item.name === say().folder && item.parent_id === null);
+    if (folder === undefined || !folders.some((item) => item.id === folder)) {
+      folder = named?.id ?? nt.id();
+      if (!named) await nt.apply([{ op: "folder.create", id: folder, name: say().folder }]);
+      const stored = settingsOf(await nt.storage.get("settings"));
+      state.settings = { ...stored, folder };
+      await saveSettings();
     }
-  } else if (task.due?.repeat?.days?.[0] !== card.payment || task.status === "done") {
-    ops.push(task.status === "done" ? { op: "task.update", id: task.id, due: wanted, start, done: false } : { op: "task.update", id: task.id, due: wanted, start });
-    if (marked === due) await nt.storage.remove(markedKey);
-  } else if (!sameDate(task.start, start)) {
-    ops.push({ op: "task.update", id: task.id, start });
+    const home = folder;
+    const inFolder = tasks.filter((item) => item.folder_id === home);
+    const cards = only ? state.cards.filter((card) => card.id === only) : state.cards;
+    const pending: PluginOp[] = [];
+    const after: { card: Card; plan: Plan }[] = [];
+    for (const card of cards) {
+      const linked = await nt.storage.get(linkKey(card.id));
+      const taskId = typeof linked === "string" ? linked : undefined;
+      const title = say().payTitle(card.name);
+      const sameName = inFolder.filter((item) => item.id === taskId || item.title === title);
+      const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
+      pending.push(...sameName.filter((item) => item !== task).map((item) => ({ op: "task.delete" as const, id: item.id })));
+      const marked = await nt.storage.get(markedKey(card.id));
+      const next = plan(card, task, taskId, marked, home);
+      pending.push(...next.ops);
+      after.push({ card, plan: next });
+    }
+    if (pending.length) await nt.apply(pending);
+    for (const { card, plan: next } of after) {
+      if (next.unlink) await nt.storage.remove(linkKey(card.id));
+      if (next.link) await nt.storage.set(linkKey(card.id), next.link);
+      if (next.paid) await nt.storage.set(`card:${card.id}`, cardJson({ ...card, paid: next.paid }));
+      if (next.mark) await nt.storage.set(markedKey(card.id), next.mark);
+      if (next.unmark) await nt.storage.remove(markedKey(card.id));
+    }
+  } catch {
+    /* The list is already on screen. A rejected write must not replace it with the error page. */
   }
-  if (ops.length) await nt.apply(ops);
-  if (markPaid) await nt.storage.set(markedKey, due);
 }
 
 /** Removes the calendar task of a card that is itself being deleted. */
