@@ -166,24 +166,38 @@ h2 {
 }
 
 .bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  position: relative;
   margin-top: var(--nt-space);
 }
 
-.add-wrap {
-  position: relative;
-  flex: 1;
-  min-width: 0;
+.add-back {
+  position: fixed;
+  z-index: 4;
+  inset: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
-.menu-at {
+.add-menu {
   position: absolute;
+  z-index: 5;
   left: 50%;
-  top: 50%;
-  width: 1px;
-  height: 1px;
+  bottom: calc(100% + 8px);
+  display: grid;
+  min-width: 148px;
+  padding: 6px;
+  transform: translateX(-50%);
+  border-radius: var(--nt-radius, 16px);
+  background: var(--nt-group);
+  box-shadow: var(--nt-card-edge, none);
+}
+
+.add-menu button {
+  min-height: 40px;
+  border-radius: var(--nt-radius-small, 12px);
+  background: transparent;
 }
 
 .time {
@@ -209,17 +223,20 @@ h2 {
 }
 
 .sort-btn {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 6px;
   display: grid;
-  flex: none;
   place-items: center;
-  width: 48px;
-  height: 48px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 1px solid var(--nt-outline-variant);
-  border-radius: var(--nt-radius-button, 16px);
+  border-radius: 50%;
   background: var(--nt-group);
   color: var(--nt-text-variant);
-  box-shadow: var(--nt-card-edge, none);
+  transform: translateY(-50%);
 }
 
 .sort-btn svg {

@@ -4,6 +4,7 @@ import { LIMITS, cardJson, type Card, type Debt, clockOf, daysUntil, debtJson, d
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
 let openSwipe: string | undefined;
+let picking = false;
 
 function field(label: string, control: HTMLElement) {
   const row = document.createElement("label");
@@ -526,17 +527,44 @@ function draw(editing?: string) {
   const bar = document.createElement("div");
   bar.className = "bar";
   if (editing !== "new" && editing !== "debt") {
-    const wrap = document.createElement("div");
-    wrap.className = "add-wrap";
-    const add = button(t.add, undefined, () => void addNew(anchor));
+    const add = button(t.add, undefined, () => {
+      picking = !picking;
+      draw();
+    });
     add.className = "add";
-    const anchor = document.createElement("span");
-    anchor.className = "menu-at";
-    wrap.append(add, anchor);
-    bar.append(wrap);
+    bar.append(add);
     if (rows.length > 1) bar.append(sortButton());
-  }
+    if (picking) bar.append(addMenu());
+  } else picking = false;
   app.replaceChildren(list, bar);
+}
+
+function addMenu() {
+  const t = say();
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "add-back";
+  back.addEventListener("click", () => {
+    picking = false;
+    draw();
+  });
+  const menu = document.createElement("div");
+  menu.className = "add-menu";
+  for (const [value, label] of [["card", t.addCard], ["debt", t.addDebt]] as const) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.textContent = label;
+    item.addEventListener("click", () => {
+      picking = false;
+      sorting = false;
+      openSwipe = undefined;
+      draw(value === "card" ? "new" : "debt");
+    });
+    menu.append(item);
+  }
+  const box = document.createElement("div");
+  box.append(back, menu);
+  return box;
 }
 
 function sortButton() {
@@ -547,21 +575,6 @@ function sortButton() {
   sort.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M7 12h10M11 18h2"/></svg>';
   sort.addEventListener("click", () => void chooseSort(sort));
   return sort;
-}
-
-async function addNew(at: HTMLElement) {
-  const t = say();
-  const chosen = await nt.ui.choose(
-    [
-      { value: "card", label: t.addCard },
-      { value: "debt", label: t.addDebt },
-    ],
-    { at },
-  );
-  if (chosen !== "card" && chosen !== "debt") return;
-  sorting = false;
-  openSwipe = undefined;
-  draw(chosen === "card" ? "new" : "debt");
 }
 
 let midnight = 0;
