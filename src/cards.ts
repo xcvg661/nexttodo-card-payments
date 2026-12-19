@@ -472,7 +472,7 @@ async function syncCalendarOnce() {
     const markedKey = `marked:${card.id}`;
     const marked = await nt.storage.get(markedKey);
     if (!paid && task.due && task.due.date > due && marked !== due) {
-      await nt.storage.set(`card:${card.id}`, { ...card, paid: due });
+      await nt.storage.set(`card:${card.id}`, cardJson({ ...card, paid: due }));
       continue;
     }
     const ops: PluginOp[] = [];
