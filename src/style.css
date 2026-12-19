@@ -198,6 +198,7 @@ h2 {
   min-height: 40px;
   border-radius: var(--nt-radius-small, 12px);
   background: transparent;
+  color: var(--nt-text);
 }
 
 .time {
