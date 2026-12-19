@@ -1,5 +1,5 @@
 import "./next.css";
-import { daysUntil, dueSoon, load, paymentDate, say, state, syncCalendar } from "./cards";
+import { daysUntil, dueSoon, load, paymentDate, say, state, syncCalendar, tone } from "./cards";
 
 const root = document.querySelector<HTMLElement>("#next")!;
 
@@ -29,7 +29,7 @@ function draw() {
     name.className = "name";
     name.textContent = card.name;
     const due = document.createElement("span");
-    due.className = "when";
+    due.className = `when ${tone(left)}`;
     due.textContent = when(left);
     chip.append(name, due);
     chip.addEventListener("click", () => {
@@ -43,15 +43,11 @@ function draw() {
 
 async function refresh() {
   await load();
-  draw();
-}
-
-async function boot() {
+  await syncCalendar();
   await load();
   draw();
-  await syncCalendar();
 }
 
 nt.on("data", () => void refresh());
 nt.on("context", () => draw());
-void boot();
+void refresh();

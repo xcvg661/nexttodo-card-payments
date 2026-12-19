@@ -353,16 +353,26 @@ const shift = (date: string, days: number) => {
   return dateOf(next.getFullYear(), next.getMonth() + 1, next.getDate());
 };
 
-/** The reminders still ahead: the chosen number of days before payment, and the payment day.
- * The statement day is not a reminder. One marked paid has none until its next payment date. */
+/** One reminder. With advance days, that day only; with 0, the payment day at the chosen time.
+ * Never the statement day. A card already paid has none until its next payment date. */
 export function reminders(card: Card, now = Date.now()) {
   const t = say();
   const when = new Date();
   if (settled(card, when)) return [];
   const pay = paymentDate(card, when);
   const ahead = state.settings.ahead;
-  const soon = ahead > 0 ? [{ id: `${card.id}:soon`, at: at(shift(pay, ahead)), title: t.soonTitle, body: t.soonBody(card.name, ahead) }] : [];
-  return [...soon, { id: `${card.id}:due`, at: at(pay), title: t.dueTitle, body: t.dueBody(card.name) }].filter((item) => item.at > now);
+  const item = ahead > 0
+    ? { id: `${card.id}:soon`, at: at(shift(pay, ahead)), title: t.soonTitle, body: t.soonBody(card.name, ahead) }
+    : { id: `${card.id}:due`, at: at(pay), title: t.dueTitle, body: t.dueBody(card.name) };
+  return item.at > now ? [item] : [];
+}
+
+/** How urgent a payment is, for the days text and the bar. */
+export function tone(left: number) {
+  if (left < 0) return "tone-late";
+  if (left <= 3) return "tone-close";
+  if (left <= 7) return "tone-near";
+  return "tone-ok";
 }
 
 async function notify(run: () => Promise<void>) {
@@ -423,9 +433,14 @@ const linkKey = (id: string) => `link:${id}`;
 const markedKey = (id: string) => `marked:${id}`;
 type ListedTask = Awaited<ReturnType<typeof nt.data>>["tasks"][number];
 
+/** The day a payment may enter Next: `within` days before it, or the payment day itself. */
+function windowStart(card: Card, pay: string) {
+  return shift(pay, showsNext(card) ? state.settings.within : 0);
+}
+
 /** The day a calendar task may enter Next: `within` days before the payment, or the payment day itself. */
 export function appearOn(card: Card, now = new Date()) {
-  return shift(paymentDate(card, now), showsNext(card) ? state.settings.within : 0);
+  return windowStart(card, paymentDate(card, now));
 }
 
 type Plan = {
@@ -461,6 +476,10 @@ function plan(card: Card, task: ListedTask | undefined, taskId: string | undefin
   const taskDue = task.due?.date.slice(0, 10);
   const ended = task.status === "done" || task.status === "dropped";
   const remembered = marked === due;
+  const park = (pay: string) => {
+    const startAt = windowStart(card, pay);
+    if ((task.start ?? "").slice(0, 10) !== startAt) effect.ops.push({ op: "task.update", id: task.id, start: startAt });
+  };
   if (settled(card)) {
     if (!ended && taskDue === due && !remembered && task.due) {
       effect.ops.push({
@@ -471,7 +490,10 @@ function plan(card: Card, task: ListedTask | undefined, taskId: string | undefin
         occurrence: { due: task.due.date, completions: task.completions?.count ?? 0 },
       });
       effect.mark = due;
-    } else if (!remembered && (ended || (taskDue !== undefined && taskDue > due))) effect.mark = due;
+    } else if (taskDue !== undefined && taskDue > due) {
+      park(taskDue);
+      if (!remembered) effect.mark = due;
+    } else if (!remembered && ended) effect.mark = due;
   } else if (remembered) {
     if (ended) effect.ops.push({ op: "task.update", id: task.id, done: false });
     else if (taskDue !== due) effect.ops.push({ op: "task.update", id: task.id, due: dueValue, start });
@@ -479,6 +501,7 @@ function plan(card: Card, task: ListedTask | undefined, taskId: string | undefin
   } else if (ended || (taskDue !== undefined && taskDue > due)) {
     effect.paid = due;
     effect.mark = due;
+    if (taskDue !== undefined && taskDue > due) park(taskDue);
     return effect;
   } else if (task.due?.repeat?.unit === "month" && task.due.repeat.days?.[0] !== card.payment) {
     effect.ops.push({ op: "task.update", id: task.id, due: dueValue, start });
@@ -538,6 +561,7 @@ async function syncCards(only?: string) {
       pending.push(...next.ops);
       after.push({ card, plan: next });
     }
+    const finished = pending.some((op) => op.op === "task.update" && op.done === true);
     if (pending.length) await nt.apply(pending);
     for (const { card, plan: next } of after) {
       if (next.unlink) await nt.storage.remove(linkKey(card.id));
@@ -546,9 +570,31 @@ async function syncCards(only?: string) {
       if (next.mark) await nt.storage.set(markedKey(card.id), next.mark);
       if (next.unmark) await nt.storage.remove(markedKey(card.id));
     }
+    if (finished || after.some((item) => item.plan.paid)) await parkFinished(only, home);
   } catch {
     /* The list is already on screen. A rejected write must not replace it with the error page. */
   }
+}
+
+/** After this occurrence is done, keep the next one out of Next until its own window. */
+async function parkFinished(only: string | undefined, home: string) {
+  await load();
+  const { tasks } = await nt.data();
+  const open = tasks.filter((item) => item.folder_id === home);
+  const follow: PluginOp[] = [];
+  for (const card of only ? state.cards.filter((item) => item.id === only) : state.cards) {
+    if (!showsCalendar(card) || !settled(card)) continue;
+    const linked = await nt.storage.get(linkKey(card.id));
+    const taskId = typeof linked === "string" ? linked : undefined;
+    const title = say().payTitle(card.name);
+    const sameName = open.filter((item) => item.id === taskId || item.title === title);
+    const task = sameName.find((item) => item.id === taskId) ?? sameName[0];
+    const taskDue = task?.due?.date.slice(0, 10);
+    if (!task || !taskDue || taskDue <= paymentDate(card)) continue;
+    const startAt = windowStart(card, taskDue);
+    if ((task.start ?? "").slice(0, 10) !== startAt) follow.push({ op: "task.update", id: task.id, start: startAt });
+  }
+  if (follow.length) await nt.apply(follow);
 }
 
 /** Removes the calendar task of a card that is itself being deleted. */

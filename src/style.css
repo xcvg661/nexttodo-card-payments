@@ -84,6 +84,11 @@ h2 {
   font-weight: 650;
 }
 
+.when.tone-ok { color: var(--nt-success); }
+.when.tone-near { color: var(--nt-warn); }
+.when.tone-close { color: color-mix(in srgb, var(--nt-error) 62%, var(--nt-warn)); }
+.when.tone-late { color: var(--nt-error); }
+
 .paid .when { color: var(--nt-text-variant); }
 
 .meta {
@@ -122,7 +127,10 @@ h2 {
   background: var(--nt-primary);
 }
 
-.track span.late { background: var(--nt-error); }
+.track.tone-ok span { background: var(--nt-success); }
+.track.tone-near span { background: var(--nt-warn); }
+.track.tone-close span { background: color-mix(in srgb, var(--nt-error) 62%, var(--nt-warn)); }
+.track.tone-late span { background: var(--nt-error); }
 
 .actions {
   gap: 4px;
@@ -204,29 +212,31 @@ h2 {
 }
 
 .swipe {
-  position: relative;
   overflow: hidden;
   border-radius: var(--nt-radius, 16px);
 }
 
+.swipe-track {
+  display: flex;
+  align-items: stretch;
+  width: calc(100% + 76px);
+  transition: transform .18s ease;
+}
+
+.swipe-track.dragging { transition: none; }
+
+.swipe-track .card {
+  width: calc(100% - 76px);
+  flex: none;
+  touch-action: pan-y;
+}
+
 .reveal {
-  position: absolute;
-  inset: 0 0 0 auto;
   width: 76px;
+  flex: none;
   border: 0;
   background: var(--nt-primary);
   color: var(--nt-on-primary);
   font: inherit;
   font-size: .875em;
-}
-
-.swipe .card {
-  position: relative;
-  z-index: 1;
-  touch-action: pan-y;
-  transition: transform .18s ease;
-}
-
-.swipe .card.dragging {
-  transition: none;
 }

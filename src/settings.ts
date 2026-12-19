@@ -112,14 +112,11 @@ function draw() {
   const group = document.createElement("section");
   group.className = "group";
   const row = document.createElement("nt-row");
-  const sub = document.createElement("span");
-  sub.slot = "sub";
-  sub.textContent = t.timeSub;
   const end = document.createElement("span");
   end.slot = "end";
   end.className = "time";
   end.append(stepper("hour"), document.createTextNode(t.hour), stepper("minute"), document.createTextNode(t.minute));
-  row.append(t.time, sub, end);
+  row.append(t.time, end);
   const ahead = document.createElement("nt-row");
   const aheadSub = document.createElement("span");
   aheadSub.slot = "sub";

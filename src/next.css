@@ -42,3 +42,8 @@ body {
   color: var(--nt-primary);
   font-weight: 650;
 }
+
+.when.tone-ok { color: var(--nt-success); }
+.when.tone-near { color: var(--nt-warn); }
+.when.tone-close { color: color-mix(in srgb, var(--nt-error) 62%, var(--nt-warn)); }
+.when.tone-late { color: var(--nt-error); }

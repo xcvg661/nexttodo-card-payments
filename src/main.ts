@@ -1,5 +1,5 @@
 import "./style.css";
-import { arrange, cardJson, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard } from "./cards";
+import { arrange, cardJson, type Card, daysUntil, dropCalendar, dueMonth, load, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard, tone } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
@@ -113,7 +113,7 @@ async function save(card: Card) {
     await nt.storage.set(`card:${card.id}`, cardJson(card));
     await schedule([card]);
     await syncCard(card);
-    await refresh();
+    await refresh(false);
     await nt.ui.toast(say().saved);
   } catch (error) {
     await nt.ui.toast(error instanceof Error ? error.message : say().needName);
@@ -128,7 +128,7 @@ async function markPaid(card: Card) {
     await nt.storage.set(`card:${card.id}`, cardJson(next));
     await schedule([next]);
     await syncCard(next);
-    await refresh();
+    await refresh(false);
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     await nt.ui.toast(code === "too_fast" ? say().tooFast : error instanceof Error ? error.message : say().needName);
@@ -140,7 +140,7 @@ async function remove(card: Card) {
   await nt.storage.remove(`card:${card.id}`);
   await dropCalendar(card);
   if (nt.context.can.notify) for (const kind of ["statement", "soon", "due"]) await nt.notify.cancel(`${card.id}:${kind}`);
-  await refresh();
+  await refresh(false);
 }
 
 async function chooseSort(at: HTMLElement) {
@@ -177,7 +177,7 @@ async function move(card: Card, step: -1 | 1) {
   [here.order, there.order] = [there.order, here.order];
   await nt.storage.set(`card:${here.id}`, cardJson(here));
   await nt.storage.set(`card:${there.id}`, cardJson(there));
-  await refresh();
+  await refresh(false);
 }
 
 function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }) {
@@ -195,7 +195,7 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   const heading = document.createElement("h2");
   heading.textContent = card.name;
   const when = document.createElement("p");
-  when.className = "when";
+  when.className = paid ? "when" : `when ${tone(left)}`;
   when.textContent = paid ? t.settled : left === 0 ? t.today : left === 1 ? t.tomorrow : left > 1 ? t.left(left) : t.overdue(-left);
   const meta = document.createElement("p");
   meta.className = "meta";
@@ -216,20 +216,20 @@ function wallet(card: Card, open: boolean, place: { up: boolean; down: boolean }
   top.className = "top";
   top.append(mark, text, when);
   const track = document.createElement("div");
-  track.className = "track";
+  track.className = paid ? "track" : `track ${tone(left)}`;
   const bar = document.createElement("span");
   bar.style.width = paid || left <= 0 ? "100%" : `${Math.max(4, Math.min(100, Math.round(((span - left) / span) * 100)))}%`;
-  if (!paid && left < 0) bar.className = "late";
   track.append(bar);
   const actions = document.createElement("div");
   actions.className = "actions";
+  actions.append(button(paid ? t.undo : t.settled, "text", () => void markPaid(card)));
   if (sorting && !paid && state.settings.sort === "manual") {
     const up = button(t.up, "text", () => void move(card, -1));
     const down = button(t.down, "text", () => void move(card, 1));
     if (!place.up) up.setAttribute("disabled", "");
     if (!place.down) down.setAttribute("disabled", "");
     actions.append(up, down);
-  } else actions.append(button(paid ? t.undo : t.settled, "text", () => void markPaid(card)));
+  }
   article.append(top, meta, track);
   if (open) article.append(form(card, () => draw()));
   else article.append(actions);
@@ -252,16 +252,19 @@ function swipe(card: Card, article: HTMLElement) {
     sorting = false;
     draw(card.id);
   });
-  shell.append(edit, article);
+  const track = document.createElement("div");
+  track.className = "swipe-track";
+  track.append(article, edit);
+  shell.append(track);
   const opened = () => openSwipe === card.id;
-  if (opened()) article.style.transform = `translateX(${-REVEAL}px)`;
+  if (opened()) track.style.transform = `translateX(${-REVEAL}px)`;
   let startX = 0;
   let startY = 0;
   let origin = 0;
   let axis = "";
   let dragging = false;
   const place = (x: number) => {
-    article.style.transform = x ? `translateX(${x}px)` : "";
+    track.style.transform = x ? `translateX(${x}px)` : "";
   };
   article.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
@@ -284,7 +287,7 @@ function swipe(card: Card, article: HTMLElement) {
         dragging = false;
         return;
       }
-      article.classList.add("dragging");
+      track.classList.add("dragging");
       article.setPointerCapture(event.pointerId);
     }
     place(Math.max(-REVEAL, Math.min(0, origin + dx)));
@@ -295,7 +298,7 @@ function swipe(card: Card, article: HTMLElement) {
       return;
     }
     dragging = false;
-    article.classList.remove("dragging");
+    track.classList.remove("dragging");
     const stay = origin + event.clientX - startX < -REVEAL / 2;
     if (stay) openSwipe = card.id;
     else if (openSwipe === card.id) openSwipe = undefined;
@@ -344,38 +347,42 @@ function draw(editing?: string) {
   });
   add.className = "add";
   if (editing !== "new") bar.append(add);
-  const hint = document.createElement("p");
-  hint.className = "hint";
-  hint.textContent = t.sortHint;
-  app.replaceChildren(...(cards.length > 1 ? [head] : []), ...(sorting && state.settings.sort === "manual" ? [hint] : []), list, bar);
+  app.replaceChildren(...(cards.length > 1 ? [head] : []), list, bar);
 }
 
 let midnight = 0;
 function drawAtMidnight() {
   const now = new Date();
   clearTimeout(midnight);
-  midnight = setTimeout(() => void refresh(), new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime());
+  midnight = setTimeout(() => void refresh(true), new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime());
 }
 
 let drawing = false;
-let synced = false;
-async function refresh() {
-  if (drawing) return;
+let again = false;
+async function refresh(sync: boolean) {
+  if (drawing) {
+    again = sync || again;
+    return;
+  }
   drawing = true;
   try {
     await load();
-    draw();
-    if (!synced) {
-      synced = true;
-      void syncCalendar();
-      if (nt.context.place === "page") void schedule(state.cards).catch(() => undefined);
+    if (sync) {
+      await syncCalendar();
+      await load();
+      if (nt.context.place === "page") await schedule(state.cards).catch(() => undefined);
     }
+    draw();
     drawAtMidnight();
   } finally {
     drawing = false;
+    if (again) {
+      again = false;
+      void refresh(true);
+    }
   }
 }
 
-nt.on("data", () => void refresh());
-nt.on("context", () => void refresh());
-void refresh();
+nt.on("data", () => void refresh(true));
+nt.on("context", () => void refresh(false));
+void refresh(true);
