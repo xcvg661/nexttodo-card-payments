@@ -166,9 +166,30 @@ h2 {
 }
 
 .bar {
-  display: grid;
+  display: flex;
+  align-items: center;
   gap: 8px;
   margin-top: var(--nt-space);
+}
+
+.add-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.menu-at {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 1px;
+}
+
+.time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .sort,
@@ -188,17 +209,14 @@ h2 {
 }
 
 .sort-btn {
-  position: absolute;
-  z-index: 4;
-  top: 0;
-  right: 44px;
   display: grid;
+  flex: none;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 48px;
+  height: 48px;
   padding: 0;
   border: 1px solid var(--nt-outline-variant);
-  border-radius: 50%;
+  border-radius: var(--nt-radius-button, 16px);
   background: var(--nt-group);
   color: var(--nt-text-variant);
   box-shadow: var(--nt-card-edge, none);

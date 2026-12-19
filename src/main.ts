@@ -1,5 +1,5 @@
 import "./style.css";
-import { cardJson, type Card, type Debt, daysUntil, debtJson, debtSettled, dropCalendar, dueMonth, load, money, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard, syncDebt, today, tone } from "./cards";
+import { LIMITS, cardJson, type Card, type Debt, clockOf, daysUntil, debtJson, debtSettled, dropCalendar, dueMonth, load, money, paymentDate, say, saveSettings, schedule, settled, state, statementDate, syncCalendar, syncCard, syncDebt, today, tone } from "./cards";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 let sorting = false;
@@ -54,6 +54,44 @@ function input(value: string, placeholder: string) {
   return box;
 }
 
+function step(value: number, min: number, max: number) {
+  const control = document.createElement("nt-stepper") as HTMLElement & { value: number };
+  control.setAttribute("min", String(min));
+  control.setAttribute("max", String(max));
+  control.setAttribute("step", "1");
+  control.setAttribute("value", String(value));
+  return control;
+}
+
+function remindFields(source: { remind?: "global" | "custom"; hour?: number; minute?: number; ahead?: number; within?: number }) {
+  const t = say();
+  const clock = clockOf(source);
+  const mode = daysOf([["global", t.remindGlobal], ["custom", t.remindCustom]], source.remind === "custom" ? "custom" : "global");
+  const hour = step(clock.hour, LIMITS.hour.min, LIMITS.hour.max);
+  const minute = step(clock.minute, LIMITS.minute.min, LIMITS.minute.max);
+  const ahead = step(clock.ahead, LIMITS.ahead.min, LIMITS.ahead.max);
+  const within = step(clock.within, LIMITS.within.min, LIMITS.within.max);
+  const extra = document.createElement("div");
+  extra.hidden = mode.value !== "custom";
+  const time = document.createElement("div");
+  time.className = "time";
+  time.append(hour, document.createTextNode(t.hour), minute, document.createTextNode(t.minute));
+  const aheadEnd = document.createElement("div");
+  aheadEnd.className = "time";
+  aheadEnd.append(ahead, document.createTextNode(t.days));
+  const withinEnd = document.createElement("div");
+  withinEnd.className = "time";
+  withinEnd.append(within, document.createTextNode(t.days));
+  extra.append(field(t.time, time), field(t.ahead, aheadEnd), field(t.showEarly, withinEnd));
+  mode.addEventListener("change", () => {
+    extra.hidden = mode.value !== "custom";
+  });
+  const read = () => mode.value === "custom"
+    ? { remind: "custom" as const, hour: Number(hour.value), minute: Number(minute.value), ahead: Number(ahead.value), within: Number(within.value) }
+    : { remind: "global" as const };
+  return { mode, extra, read };
+}
+
 function button(text: string, variant: string | undefined, action: () => void) {
   const item = document.createElement("nt-button");
   if (variant) item.setAttribute("variant", variant);
@@ -68,6 +106,7 @@ function form(card: Card | undefined, done: () => void) {
   const statement = days(card?.statement ?? 1);
   const payment = days(card?.payment ?? 20);
   const due = daysOf([["same", t.dueSame], ["next", t.dueNext]], card ? dueMonth(card) : "same");
+  const remind = remindFields(card ?? {});
   const dueHint = document.createElement("span");
   dueHint.className = "note";
   dueHint.textContent = t.dueHint;
@@ -93,6 +132,7 @@ function form(card: Card | undefined, done: () => void) {
         due: due.value === "next" ? "next" : "same",
         showNext: card?.showNext,
         showCalendar: card?.showCalendar,
+        ...remind.read(),
       };
       const kept = card?.paid;
       if (kept && kept === paymentDate(next)) next.paid = kept;
@@ -104,7 +144,7 @@ function form(card: Card | undefined, done: () => void) {
   sheet.addEventListener("submit", (event) => event.preventDefault());
   const dueField = field(t.dueMonth, due);
   dueField.append(dueHint);
-  sheet.append(field(t.name, name), field(t.statement, statement.select), field(t.payment, payment.select), dueField, field(t.note, note), actions);
+  sheet.append(field(t.name, name), field(t.statement, statement.select), field(t.payment, payment.select), dueField, field(t.note, note), field(t.remindMode, remind.mode), remind.extra, actions);
   return sheet;
 }
 
@@ -147,9 +187,13 @@ function debtForm(debt: Debt | undefined, done: () => void) {
   const t = say();
   const name = input(debt?.name ?? "", t.debtNamePlaceholder);
   const way = daysOf([["in", t.debtIn], ["out", t.debtOut]], debt?.way ?? "in");
+  const opened = document.createElement("input");
+  opened.type = "date";
+  opened.value = debt?.opened ?? today();
   const date = document.createElement("input");
   date.type = "date";
   date.value = debt?.date ?? today();
+  const remind = remindFields(debt ?? {});
   const amount = document.createElement("input");
   amount.inputMode = "decimal";
   amount.value = debt ? String(debt.amount) : "";
@@ -175,12 +219,14 @@ function debtForm(debt: Debt | undefined, done: () => void) {
         id: debt?.id ?? crypto.randomUUID().slice(0, 12),
         name: title,
         way: way.value === "out" ? "out" : "in",
+        opened: opened.value || today(),
         date: date.value || today(),
         amount: value,
         note: note.value.trim(),
         order: debt?.order ?? state.debts.reduce((last, item) => Math.max(last, item.order ?? 0), 0) + 1,
         showNext: debt?.showNext,
         showCalendar: debt?.showCalendar,
+        ...remind.read(),
       };
       if (debt && debt.paid === debt.date && debt.date === next.date) next.paid = debt.paid;
       void saveDebt(next).then(done);
@@ -189,7 +235,7 @@ function debtForm(debt: Debt | undefined, done: () => void) {
   const sheet = document.createElement("form");
   sheet.className = "sheet";
   sheet.addEventListener("submit", (event) => event.preventDefault());
-  sheet.append(field(t.debtName, name), field(t.debtWay, way), field(t.debtDate, date), field(t.debtAmount, amount), field(t.note, note), actions);
+  sheet.append(field(t.debtName, name), field(t.debtWay, way), field(t.debtOpened, opened), field(t.debtDue, date), field(t.debtAmount, amount), field(t.note, note), field(t.remindMode, remind.mode), remind.extra, actions);
   return sheet;
 }
 
@@ -246,7 +292,7 @@ function debtWallet(debt: Debt, open: boolean, place: { up: boolean; down: boole
   const meta = document.createElement("p");
   meta.className = "meta";
   const line = document.createElement("span");
-  line.textContent = t.debtLine(debt.way === "in" ? t.debtPay : t.debtCollect, t.monthDay(debt.date), money(debt.amount));
+  line.textContent = `${debt.way === "in" ? t.debtIn : t.debtOut}  ${t.debtOpened}：${t.monthDay(debt.opened || debt.date)}  ${t.debtDue}：${t.monthDay(debt.date)}  ${money(debt.amount)}`;
   meta.append(line);
   if (debt.note) {
     const extra = document.createElement("span");
@@ -479,12 +525,18 @@ function draw(editing?: string) {
   if (editing === "debt") list.append(debtForm(undefined, () => draw()));
   const bar = document.createElement("div");
   bar.className = "bar";
-  const add = button(t.add, undefined, () => void addNew(add));
-  add.className = "add";
-  if (editing !== "new" && editing !== "debt") bar.append(add);
-  const parts: HTMLElement[] = [list, bar];
-  if (rows.length > 1) parts.push(sortButton());
-  app.replaceChildren(...parts);
+  if (editing !== "new" && editing !== "debt") {
+    const wrap = document.createElement("div");
+    wrap.className = "add-wrap";
+    const add = button(t.add, undefined, () => void addNew(anchor));
+    add.className = "add";
+    const anchor = document.createElement("span");
+    anchor.className = "menu-at";
+    wrap.append(add, anchor);
+    bar.append(wrap);
+    if (rows.length > 1) bar.append(sortButton());
+  }
+  app.replaceChildren(list, bar);
 }
 
 function sortButton() {

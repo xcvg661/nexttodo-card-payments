@@ -17,6 +17,12 @@ export type Card = {
   showNext?: boolean;
   /** A repeating task on the calendar. Missing means yes. */
   showCalendar?: boolean;
+  /** Missing means the global reminder settings. */
+  remind?: "global" | "custom";
+  hour?: number;
+  minute?: number;
+  ahead?: number;
+  within?: number;
 };
 
 /** `manual` keeps the chosen order. `due` follows the days left, forwards or backwards. */
@@ -82,8 +88,14 @@ const TEXT = {
     debtName: "名字",
     debtNamePlaceholder: "如：张三",
     debtWay: "哪一种",
-    debtIn: "我欠的",
-    debtOut: "借出的",
+    debtIn: "借入",
+    debtOut: "借出",
+    debtOpened: "产生日期",
+    debtDue: "约定还款",
+    remindMode: "提醒方式",
+    remindGlobal: "根据全局",
+    remindCustom: "根据自定义",
+    showEarly: "提前显示",
     debtDate: "日期",
     debtAmount: "金额",
     debtPay: "还款日",
@@ -173,8 +185,14 @@ const TEXT = {
     debtName: "Name",
     debtNamePlaceholder: "For example, Alex",
     debtWay: "Which",
-    debtIn: "I owe",
-    debtOut: "Owed to me",
+    debtIn: "Borrowed",
+    debtOut: "Lent",
+    debtOpened: "Started",
+    debtDue: "Agreed date",
+    remindMode: "Reminders",
+    remindGlobal: "Use the global ones",
+    remindCustom: "Custom",
+    showEarly: "Show early",
     debtDate: "Date",
     debtAmount: "Amount",
     debtPay: "Pay on",
@@ -230,6 +248,38 @@ export const say = () => TEXT[nt.context.language];
 const isRecord = (value: unknown): value is { [key: string]: Json } => typeof value === "object" && value !== null && !Array.isArray(value);
 const day = (value: Json | undefined) => (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 31 ? value : undefined);
 
+type Own = { remind?: "global" | "custom"; hour?: number; minute?: number; ahead?: number; within?: number };
+
+function limited(key: "hour" | "minute" | "ahead" | "within", value: Json | undefined) {
+  const { min, max } = LIMITS[key];
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
+}
+
+function ownOf(value: { [key: string]: Json }): Own {
+  if (value.remind !== "custom") return {};
+  return { remind: "custom", hour: limited("hour", value.hour), minute: limited("minute", value.minute), ahead: limited("ahead", value.ahead), within: limited("within", value.within) };
+}
+
+function writeOwn<T extends Own>(next: T, item: Own) {
+  if (item.remind !== "custom") return;
+  next.remind = "custom";
+  if (typeof item.hour === "number") next.hour = item.hour;
+  if (typeof item.minute === "number") next.minute = item.minute;
+  if (typeof item.ahead === "number") next.ahead = item.ahead;
+  if (typeof item.within === "number") next.within = item.within;
+}
+
+/** Global reminder settings, unless this card or debt has its own. */
+export function clockOf(item: Own) {
+  if (item.remind !== "custom") return { hour: state.settings.hour, minute: state.settings.minute, ahead: state.settings.ahead, within: state.settings.within };
+  return {
+    hour: item.hour ?? state.settings.hour,
+    minute: item.minute ?? state.settings.minute,
+    ahead: item.ahead ?? state.settings.ahead,
+    within: item.within ?? state.settings.within,
+  };
+}
+
 export function cardOf(value: Json | undefined): Card | undefined {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.name !== "string") return;
   const statement = day(value.statement);
@@ -240,7 +290,8 @@ export function cardOf(value: Json | undefined): Card | undefined {
   const due = value.due === "same" || value.due === "next" ? value.due : undefined;
   const showNext = typeof value.showNext === "boolean" ? value.showNext : undefined;
   const showCalendar = typeof value.showCalendar === "boolean" ? value.showCalendar : undefined;
-  return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order, due, showNext, showCalendar };
+  const own = ownOf(value);
+  return { id: value.id, name: value.name, statement, payment, note: typeof value.note === "string" ? value.note : "", paid, order, due, showNext, showCalendar, ...own };
 }
 
 /** JSON for storage: omitted fields stay at their default, and `undefined` is not written. */
@@ -251,6 +302,7 @@ export function cardJson(card: Card): Card {
   if (card.due) next.due = card.due;
   if (card.showNext === false) next.showNext = false;
   if (card.showCalendar === false) next.showCalendar = false;
+  writeOwn(next, card);
   return next;
 }
 
@@ -272,7 +324,14 @@ export type Debt = {
   name: string;
   way: "in" | "out";
   date: string;
+  /** When the debt began. Missing on older records means the same as `date`. */
+  opened: string;
   amount: number;
+  remind?: "global" | "custom";
+  hour?: number;
+  minute?: number;
+  ahead?: number;
+  within?: number;
   note: string;
   paid?: string;
   order?: number;
@@ -290,15 +349,16 @@ export function debtOf(value: Json | undefined): Debt | undefined {
   const order = typeof value.order === "number" && Number.isInteger(value.order) ? value.order : undefined;
   const showNext = typeof value.showNext === "boolean" ? value.showNext : undefined;
   const showCalendar = typeof value.showCalendar === "boolean" ? value.showCalendar : undefined;
-  return { id: value.id, name: value.name, way, date: value.date, amount: value.amount, note: typeof value.note === "string" ? value.note : "", paid, order, showNext, showCalendar };
+  return { id: value.id, name: value.name, way, date: value.date, opened: isDate(value.opened) ? value.opened : value.date, amount: value.amount, note: typeof value.note === "string" ? value.note : "", paid, order, showNext, showCalendar, ...ownOf(value) };
 }
 
 export function debtJson(debt: Debt): Debt {
-  const next: Debt = { id: debt.id, name: debt.name, way: debt.way, date: debt.date, amount: debt.amount, note: debt.note };
+  const next: Debt = { id: debt.id, name: debt.name, way: debt.way, date: debt.date, opened: debt.opened || debt.date, amount: debt.amount, note: debt.note };
   if (debt.paid) next.paid = debt.paid;
   if (typeof debt.order === "number") next.order = debt.order;
   if (debt.showNext === false) next.showNext = false;
   if (debt.showCalendar === false) next.showCalendar = false;
+  writeOwn(next, debt);
   return next;
 }
 
@@ -397,7 +457,7 @@ export const showsCalendar = (card: Card) => card.showCalendar !== false;
 
 /** Cards chosen for Next, once the payment is inside the window or already late. */
 export function dueSoon(cards: Card[] = state.cards, now = new Date()) {
-  return arrange(cards, now).filter((card) => showsNext(card) && !settled(card, now) && daysUntil(paymentDate(card, now), now) <= state.settings.within);
+  return arrange(cards, now).filter((card) => showsNext(card) && !settled(card, now) && daysUntil(paymentDate(card, now), now) <= clockOf(card).within);
 }
 
 export function daysUntil(date: string, now = new Date()) {
@@ -422,7 +482,7 @@ export function statementDate(card: Card, now = new Date()) {
   return cycle(card, now).statement;
 }
 
-const at = (date: string) => new Date(`${date}T${timeOf()}:00`).getTime();
+const atClock = (date: string, hour: number, minute: number) => new Date(`${date}T${pad(hour)}:${pad(minute)}:00`).getTime();
 
 const shift = (date: string, days: number) => {
   const next = new Date(`${date}T00:00:00`);
@@ -434,19 +494,19 @@ const shift = (date: string, days: number) => {
 export function reminders(card: Card, now = Date.now()) {
   const t = say();
   const when = new Date();
-  const ahead = state.settings.ahead;
-  if (ahead <= 0 || settled(card, when)) return [];
+  const clock = clockOf(card);
+  if (clock.ahead <= 0 || settled(card, when)) return [];
   const pay = paymentDate(card, when);
-  const item = { id: `${card.id}:soon`, at: at(shift(pay, ahead)), title: t.soonTitle, body: t.soonBody(card.name, ahead) };
+  const item = { id: `${card.id}:soon`, at: atClock(shift(pay, clock.ahead), clock.hour, clock.minute), title: t.soonTitle, body: t.soonBody(card.name, clock.ahead) };
   return item.at > now ? [item] : [];
 }
 
 /** The same single reminder for a debt, on its one date. */
 export function debtReminders(debt: Debt, now = Date.now()) {
   const t = say();
-  const ahead = state.settings.ahead;
-  if (ahead <= 0 || debtSettled(debt)) return [];
-  const item = { id: `${debt.id}:soon`, at: at(shift(debt.date, ahead)), title: t.soonTitle, body: t.soonBody(debt.name, ahead) };
+  const clock = clockOf(debt);
+  if (clock.ahead <= 0 || debtSettled(debt)) return [];
+  const item = { id: `${debt.id}:soon`, at: atClock(shift(debt.date, clock.ahead), clock.hour, clock.minute), title: t.soonTitle, body: t.soonBody(debt.name, clock.ahead) };
   return item.at > now ? [item] : [];
 }
 
@@ -531,7 +591,7 @@ type ListedTask = Awaited<ReturnType<typeof nt.data>>["tasks"][number];
 
 /** The day a payment may enter Next: `within` days before it, or the payment day itself. */
 function windowStart(card: Card, pay: string) {
-  return shift(pay, showsNext(card) ? state.settings.within : 0);
+  return shift(pay, showsNext(card) ? clockOf(card).within : 0);
 }
 
 /** The day a calendar task may enter Next: `within` days before the payment, or the payment day itself. */
@@ -621,7 +681,7 @@ function planDebt(debt: Debt, task: ListedTask | undefined, taskId: string | und
     return effect;
   }
   const due = debt.date;
-  const start = shift(due, debtShowsNext(debt) ? state.settings.within : 0);
+  const start = shift(due, debtShowsNext(debt) ? clockOf(debt).within : 0);
   const dueValue = { date: due };
   if (!task) {
     if (taskId) return effect;
@@ -684,17 +744,16 @@ export function syncDebt(debt: Debt) {
 
 /** Cards and debts that belong on Next, soonest first. */
 export function soonItems(now = new Date()) {
-  const within = state.settings.within;
   const items: { id: string; name: string; left: number }[] = [];
   for (const card of state.cards) {
     if (!showsNext(card) || settled(card, now)) continue;
     const left = daysUntil(paymentDate(card, now), now);
-    if (left <= within) items.push({ id: card.id, name: card.name, left });
+    if (left <= clockOf(card).within) items.push({ id: card.id, name: card.name, left });
   }
   for (const debt of state.debts) {
     if (!debtShowsNext(debt) || debtSettled(debt)) continue;
     const left = daysUntil(debt.date, now);
-    if (left <= within) items.push({ id: debt.id, name: debt.name, left });
+    if (left <= clockOf(debt).within) items.push({ id: debt.id, name: debt.name, left });
   }
   return items.sort((a, b) => a.left - b.left || a.name.localeCompare(b.name, nt.context.language));
 }
